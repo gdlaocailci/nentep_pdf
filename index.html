@@ -137,6 +137,13 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     </div>
     <div class="msg err hidden" id="errMsg"></div>
   </section>
+
+  <section class="card hidden" id="supportCard">
+    <h2>Ủng hộ dự án</h2>
+    <p style="margin:0 0 14px;color:var(--muted)">Ứng dụng này miễn phí. Nếu thấy hữu ích, bạn có thể ủng hộ tự nguyện để duy trì và phát triển thêm. Cảm ơn bạn!</p>
+    <img id="supportQr" alt="Mã QR ủng hộ" style="display:block;max-width:220px;width:100%;margin:0 auto">
+    <p id="supportInfo" style="text-align:center;margin:12px 0 0;font-size:.95rem"></p>
+  </section>
 </main>
 
 <footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn.</footer>
@@ -156,7 +163,17 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     strong:   { mode: 'raster', dpi: 100, q: 60 },
   };
 
+  // Cấu hình ủng hộ: điền đường dẫn ảnh QR (ví dụ 'support-qr.png') và thông tin chuyển khoản.
+  // Để trống qr thì khung ủng hộ sẽ ẩn.
+  const SUPPORT = { qr: '', info: '' };
+
   let file = null, downloadUrl = null;
+
+  if (SUPPORT.qr) {
+    $('supportQr').src = SUPPORT.qr;
+    $('supportInfo').textContent = SUPPORT.info;
+    $('supportCard').classList.remove('hidden');
+  }
 
   if (window.pdfjsLib) {
     pdfjsLib.GlobalWorkerOptions.workerSrc =
