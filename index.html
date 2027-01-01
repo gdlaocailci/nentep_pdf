@@ -69,16 +69,16 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
 <main>
   <div class="privacy">
     <span>🔒</span>
-    <span>Tệp của bạn <b>không được tải lên máy chủ</b>. Toàn bộ quá trình nén diễn ra trên máy tính hoặc điện thoại của bạn.</span>
+    <span>Tệp của bạn <b>không được tải lên máy chủ</b>. Toàn bộ quá trình chuyển đổi và nén diễn ra trên máy tính hoặc điện thoại của bạn.</span>
   </div>
 
   <section class="card">
-    <h2>1. Chọn tệp PDF</h2>
+    <h2>1. Chọn tệp</h2>
     <label class="drop" id="drop" for="file">
-      <strong>Kéo thả tệp PDF vào đây</strong>
-      <small>hoặc nhấn để chọn tệp từ thiết bị</small>
+      <strong>Kéo thả tệp PDF, Word hoặc Excel vào đây</strong>
+      <small>Hỗ trợ .pdf, .docx, .xlsx, .xls · tệp .doc cũ cần lưu lại thành .docx</small>
     </label>
-    <input type="file" id="file" accept="application/pdf,.pdf">
+    <input type="file" id="file" accept="application/pdf,.pdf,.docx,.xlsx,.xls">
     <div class="fileinfo hidden" id="fileInfo">
       <div id="fileName"></div>
       <span id="fileSize"></span>
@@ -135,7 +135,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
 
     <div class="hidden" id="result">
       <div class="stats" style="margin-top:16px">
-        <div><small>Dung lượng gốc</small><b id="sOrig">–</b></div>
+        <div><small>Trước khi nén</small><b id="sOrig">–</b></div>
         <div><small>Sau khi nén</small><b id="sNew">–</b></div>
         <div class="good"><small>Giảm được</small><b id="sSave">–</b></div>
       </div>
@@ -175,7 +175,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   // Để trống qr thì khung ủng hộ sẽ ẩn.
   const SUPPORT = { qr: 'support-qr.jpg', info: 'Quét mã QR để ủng hộ tự nguyện' };
 
-  let file = null, downloadUrl = null;
+  let file = null, downloadUrl = null, isOffice = false;
 
   if (SUPPORT.qr) {
     $('supportQr').src = SUPPORT.qr;
@@ -207,11 +207,17 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   function setFile(f) {
     clearErr();
     if (!f) return;
-    if (f.type !== 'application/pdf' && !/\.pdf$/i.test(f.name)) {
-      showErr('Tệp này không phải PDF. Vui lòng chọn tệp .pdf.');
+    const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+    const isDocOrSheet = /\.(docx|xlsx|xls)$/i.test(f.name);
+    if (!isPdf && !isDocOrSheet) {
+      showErr(/\.doc$/i.test(f.name)
+        ? 'Định dạng .doc (Word cũ) chưa hỗ trợ. Vui lòng mở tệp bằng Word và lưu lại thành .docx.'
+        : 'Chỉ hỗ trợ tệp PDF, DOCX, XLSX và XLS.');
       return;
     }
     file = f;
+    isOffice = isDocOrSheet;
+    btn.textContent = isOffice ? 'Chuyển sang PDF và nén' : 'Nén tệp';
     $('fileName').textContent = f.name;
     $('fileSize').textContent = fmt(f.size);
     $('fileInfo').classList.remove('hidden');
@@ -321,6 +327,56 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     return out.save({ useObjectStreams: true });
   }
 
+  // ---------- Chuyển Word / Excel sang PDF (chạy trong trình duyệt) ----------
+  const libs = {};
+  function loadScript(src) {
+    if (!libs[src]) libs[src] = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = () => reject(new Error('Không tải được thư viện ' + src));
+      document.head.appendChild(s);
+    });
+    return libs[src];
+  }
+
+  const esc = s => String(s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const DOC_CSS = 'p{margin:0 0 8px} img{max-width:100%} table{border-collapse:collapse;width:100%;margin:6px 0} td,th{border:1px solid #777;padding:3px 5px;vertical-align:top} h1,h2,h3{margin:12px 0 6px}';
+  const SHEET_CSS = 'table{border-collapse:collapse;width:100%;font-size:9pt} td,th{border:1px solid #777;padding:2px 4px;word-break:break-word} h3{font-size:12pt;margin:0 0 6px} .sheet{page-break-after:always} .sheet:last-child{page-break-after:auto}';
+
+  // Trả về ArrayBuffer của tệp PDF (mỗi trang A4) được dựng từ nội dung Word hoặc Excel.
+  async function officeToPdf(f, buf) {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:absolute;left:-10000px;top:0;width:680px;background:#fff;color:#000;font-family:"Times New Roman",Times,serif;font-size:12pt;line-height:1.4';
+    setStatus('Đang đọc tệp Word/Excel…', 0);
+    if (/\.docx$/i.test(f.name)) {
+      await loadScript('lib/mammoth.browser.min.js');
+      const r = await mammoth.convertToHtml({ arrayBuffer: buf });
+      wrap.innerHTML = `<style>${DOC_CSS}</style>${r.value}`;
+    } else {
+      await loadScript('lib/xlsx.full.min.js');
+      const wb = XLSX.read(buf, { type: 'array' });
+      wrap.innerHTML = `<style>${SHEET_CSS}</style>` + wb.SheetNames.map(n =>
+        `<section class="sheet"><h3>${esc(n)}</h3>${XLSX.utils.sheet_to_html(wb.Sheets[n])}</section>`).join('');
+    }
+    document.body.appendChild(wrap);
+    try {
+      setStatus('Đang chuyển sang PDF…', 0);
+      await loadScript('lib/html2pdf.bundle.min.js');
+      return await html2pdf().set({
+        margin: [15, 15, 15, 15],                       // mm
+        image: { type: 'jpeg', quality: 0.92 },
+        html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
+        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+        pagebreak: { mode: ['css', 'legacy'] }
+      }).from(wrap).outputPdf('arraybuffer');
+    } finally {
+      wrap.remove();
+    }
+  }
+
   // ---------- Nút nén ----------
   btn.addEventListener('click', async () => {
     if (!file) return;
@@ -335,30 +391,34 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     setStatus('Đang đọc tệp…', 0);
 
     try {
-      const buf = await file.arrayBuffer();
+      const raw = await file.arrayBuffer();
+      const work = isOffice ? await officeToPdf(file, raw) : raw;   // PDF đầu vào để nén
       const opt = getOptions();
       const bytes = opt.mode === 'light'
-        ? await compressLight(buf)
-        : await compressRaster(buf, opt.dpi, opt.q, $('keepText').checked, (i, n) =>
+        ? await compressLight(work)
+        : await compressRaster(work, opt.dpi, opt.q, $('keepText').checked, (i, n) =>
             setStatus(`Đang xử lý trang ${i}/${n}…`, i / n));
 
-      const smaller = bytes.byteLength < file.size;
-      const finalBytes = smaller ? bytes : new Uint8Array(buf);
+      const smaller = bytes.byteLength < work.byteLength;
+      const finalBytes = smaller ? bytes : new Uint8Array(work);
 
       if (downloadUrl) URL.revokeObjectURL(downloadUrl);
       downloadUrl = URL.createObjectURL(new Blob([finalBytes], { type: 'application/pdf' }));
       const dl = $('dl');
       dl.href = downloadUrl;
-      dl.download = file.name.replace(/\.pdf$/i, '') + '_nen.pdf';
+      const stem = file.name.replace(/\.(pdf|docx|xlsx|xls)$/i, '');
+      dl.download = stem + (smaller ? '_nen.pdf' : '.pdf');
 
-      $('sOrig').textContent = fmt(file.size);
+      $('sOrig').textContent = fmt(work.byteLength);
       $('sNew').textContent = fmt(finalBytes.byteLength);
-      const pct = Math.max(0, Math.round((1 - finalBytes.byteLength / file.size) * 100));
+      const pct = Math.max(0, Math.round((1 - finalBytes.byteLength / work.byteLength) * 100));
       $('sSave').textContent = pct + '%';
 
+      const note = ' Lưu ý: bản PDF từ Word/Excel được tạo dạng ảnh nên chữ không chọn được, và bố cục phức tạp có thể khác bản gốc.';
       $('resultMsg').textContent = smaller
-        ? 'Nén thành công. Bạn có thể tải tệp về.'
-        : 'Tệp sau khi nén không nhỏ hơn tệp gốc, nên hệ thống giữ nguyên tệp gốc. Hãy thử chế độ Mạnh hoặc giảm dpi.';
+        ? (isOffice ? 'Đã chuyển sang PDF và nén thành công.' + note : 'Nén thành công. Bạn có thể tải tệp về.')
+        : (isOffice ? 'Đã chuyển sang PDF. Bản PDF không nhỏ hơn nên giữ nguyên.' + note
+                    : 'Tệp sau khi nén không nhỏ hơn tệp gốc, nên hệ thống giữ nguyên tệp gốc. Hãy thử chế độ Mạnh hoặc giảm dpi.');
       $('result').classList.remove('hidden');
       setStatus('Hoàn tất.', 1);
     } catch (err) {

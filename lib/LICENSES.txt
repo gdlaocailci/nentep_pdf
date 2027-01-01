@@ -1,0 +1,4 @@
+Các thư viện trong lib/ giữ nguyên giấy phép gốc:
+- mammoth.js (giấy phép BSD, xem mã nguồn gốc) - đọc DOCX
+- SheetJS xlsx 0.18.5 (Apache-2.0) - đọc XLS/XLSX
+- html2pdf.js 0.10.2 (MIT) - tạo PDF từ HTML
