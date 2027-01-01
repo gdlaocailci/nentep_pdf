@@ -601,91 +601,173 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   // ---------- Chụp nhiều trang thành một PDF ----------
   let scanPages = [];                         // [{ blob: JPEG, url: ảnh xem trước }]
 
-  // ---------- Nhận diện và cắt đúng khổ giấy (OpenCV.js, tải khi cần) ----------
-  let cvPromise = null;
-  function loadOpenCV() {
-    if (!cvPromise) cvPromise = new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js';
-      s.async = true;
-      s.onerror = () => reject(new Error('Không tải được bộ nhận diện trang'));
-      s.onload = () => {
-        const started = Date.now();
-        const tick = () => {
-          const c = window.cv;
-          if (c && typeof c.then === 'function') return c.then(resolve, reject);
-          if (c && c.Mat) return resolve(c);
-          if (Date.now() - started > 30000) return reject(new Error('Hết thời gian chờ OpenCV'));
-          setTimeout(tick, 100);
-        };
-        tick();
-      };
-      document.head.appendChild(s);
-    });
-    return cvPromise;
+  // ---------- Nhận diện và cắt đúng khổ giấy (thuần JavaScript, nhẹ cho điện thoại) ----------
+  const tick = () => new Promise(r => setTimeout(r, 0));   // nhường luồng giao diện
+
+  // Ngưỡng Otsu: tách vùng sáng và vùng tối
+  function otsu(gray) {
+    const hist = new Array(256).fill(0);
+    for (let i = 0; i < gray.length; i++) hist[gray[i]]++;
+    const total = gray.length;
+    let sumAll = 0;
+    for (let t = 0; t < 256; t++) sumAll += t * hist[t];
+    let sumB = 0, wB = 0, best = -1, thr = 128;
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t];
+      if (!wB) continue;
+      const wF = total - wB;
+      if (!wF) break;
+      sumB += t * hist[t];
+      const mB = sumB / wB, mF = (sumAll - sumB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > best) { best = between; thr = t; }
+    }
+    return thr;
   }
 
-  // Tìm khung giấy lớn nhất (4 đỉnh, lồi). Trả về [x0,y0,x1,y1,x2,y2,x3,y3] hoặc null.
-  function detectPage(cv, canvas) {
-    const src = cv.imread(canvas);
-    const gray = new cv.Mat(), blur = new cv.Mat(), edges = new cv.Mat();
-    const kernel = cv.Mat.ones(3, 3, cv.CV_8U);
-    const contours = new cv.MatVector(), hier = new cv.Mat();
-    let quad = null;
-    try {
-      cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
-      cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0);
-      cv.Canny(blur, edges, 50, 150);
-      cv.dilate(edges, edges, kernel);
-      cv.findContours(edges, contours, hier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
-      const imgArea = src.rows * src.cols;
-      let best = imgArea * 0.2;                       // khung phải chiếm ít nhất 20% ảnh
-      for (let i = 0; i < contours.size(); i++) {
-        const c = contours.get(i);
-        const area = cv.contourArea(c);
-        if (area > best) {
-          const approx = new cv.Mat();
-          cv.approxPolyDP(c, approx, 0.02 * cv.arcLength(c, true), true);
-          if (approx.rows === 4 && cv.isContourConvex(approx)) {
-            best = area;
-            quad = Array.from(approx.data32S);
-          }
-          approx.delete();
-        }
-        c.delete();
+  // Vùng liên thông lớn nhất nằm hoàn toàn trong ảnh (không chạm mép), dùng BFS
+  function largestRegion(mask, W, H) {
+    const seen = new Uint8Array(W * H);
+    const queue = new Int32Array(W * H);
+    let best = null;
+    for (let s = 0; s < W * H; s++) {
+      if (!mask[s] || seen[s]) continue;
+      let head = 0, tail = 0, touches = false;
+      queue[tail++] = s; seen[s] = 1;
+      while (head < tail) {
+        const p = queue[head++], x = p % W, y = (p - x) / W;
+        if (x === 0 || y === 0 || x === W - 1 || y === H - 1) touches = true;
+        if (x > 0 && mask[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; queue[tail++] = p - 1; }
+        if (x < W - 1 && mask[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; queue[tail++] = p + 1; }
+        if (y > 0 && mask[p - W] && !seen[p - W]) { seen[p - W] = 1; queue[tail++] = p - W; }
+        if (y < H - 1 && mask[p + W] && !seen[p + W]) { seen[p + W] = 1; queue[tail++] = p + W; }
       }
-      return quad;
-    } finally {
-      [src, gray, blur, edges, kernel, contours, hier].forEach(m => m.delete());
+      if (!touches && (!best || tail > best.length)) best = queue.slice(0, tail);
+    }
+    return best;
+  }
+
+  // 4 góc (tl, tr, br, bl) của vùng: các điểm cực trị theo x+y và x-y
+  function cornersOf(pix, W) {
+    let tl, tr, br, bl, smin = Infinity, smax = -Infinity, dmin = Infinity, dmax = -Infinity;
+    for (let i = 0; i < pix.length; i++) {
+      const p = pix[i], x = p % W, y = (p - x) / W, s = x + y, d = x - y;
+      if (s < smin) { smin = s; tl = [x, y]; }
+      if (s > smax) { smax = s; br = [x, y]; }
+      if (d > dmax) { dmax = d; tr = [x, y]; }
+      if (d < dmin) { dmin = d; bl = [x, y]; }
+    }
+    return [tl, tr, br, bl];
+  }
+
+  // Tìm tờ giấy trên ảnh nhỏ. Trả về 4 góc [tl,tr,br,bl] (toạ độ ảnh nhỏ) hoặc null.
+  function findPaper(canvas) {
+    const W = canvas.width, H = canvas.height, n = W * H;
+    const data = canvas.getContext('2d').getImageData(0, 0, W, H).data;
+    const gray = new Uint8Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 4)
+      gray[i] = (data[j] * 0.299 + data[j + 1] * 0.587 + data[j + 2] * 0.114) | 0;
+    const thr = otsu(gray);
+    const bright = new Uint8Array(n), dark = new Uint8Array(n);
+    for (let i = 0; i < n; i++) { bright[i] = gray[i] > thr ? 1 : 0; dark[i] = 1 - bright[i]; }
+
+    // Thử cả vùng sáng và vùng tối (giấy có thể sáng hơn hoặc tối hơn nền)
+    let best = null;
+    for (const mask of [bright, dark]) {
+      const reg = largestRegion(mask, W, H);
+      if (!reg) continue;
+      const frac = reg.length / n;
+      if (frac >= 0.15 && frac <= 0.95 && (!best || reg.length > best.length)) best = reg;
+    }
+    return best ? cornersOf(best, W) : null;
+  }
+
+  // Tự nhận diện khung giấy trên ảnh gốc, trả về 8 số [x0,y0,...] theo toạ độ ảnh gốc hoặc null.
+  async function autoDetect(canvas) {
+    try {
+      const small = drawToCanvas(canvas, 320);
+      await tick();
+      const corners = findPaper(small);
+      if (!corners) return null;
+      const sx = canvas.width / small.width, sy = canvas.height / small.height;
+      return corners.flatMap(([x, y]) => [x * sx, y * sy]);
+    } catch (err) {
+      console.warn('Không nhận diện được khung giấy:', err);
+      return null;
     }
   }
 
-  // Nắn phẳng phần trong khung về hình chữ nhật đúng khổ giấy.
-  function warpToPage(cv, full, pts) {
-    const p = [];
-    for (let i = 0; i < 8; i += 2) p.push({ x: pts[i], y: pts[i + 1] });
-    const sum = p.map(q => q.x + q.y), diff = p.map(q => q.y - q.x);
-    const tl = p[sum.indexOf(Math.min(...sum))], br = p[sum.indexOf(Math.max(...sum))];
-    const tr = p[diff.indexOf(Math.min(...diff))], bl = p[diff.indexOf(Math.max(...diff))];
-    const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-    const w = Math.round(Math.max(d(tl, tr), d(bl, br)));
-    const h = Math.round(Math.max(d(tl, bl), d(tr, br)));
-
-    const src = cv.imread(full);
-    const srcTri = cv.matFromArray(4, 1, cv.CV_32FC2, [tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y]);
-    const dstTri = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, w, 0, w, h, 0, h]);
-    const M = cv.getPerspectiveTransform(srcTri, dstTri);
-    const dst = new cv.Mat();
-    try {
-      cv.warpPerspective(src, dst, M, new cv.Size(w, h), cv.INTER_LINEAR,
-        cv.BORDER_CONSTANT, new cv.Scalar(255, 255, 255, 255));
-      const out = document.createElement('canvas');
-      out.width = w; out.height = h;
-      cv.imshow(out, dst);
-      return out;
-    } finally {
-      [src, srcTri, dstTri, M, dst].forEach(m => m.delete());
+  // Giải hệ n phương trình tuyến tính (khử Gauss, chọn trụ tối đa)
+  function solveLinear(A, b) {
+    const n = b.length;
+    for (let c = 0; c < n; c++) {
+      let piv = c;
+      for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+      [A[c], A[piv]] = [A[piv], A[c]];
+      [b[c], b[piv]] = [b[piv], b[c]];
+      for (let r = c + 1; r < n; r++) {
+        const f = A[r][c] / A[c][c];
+        if (!f) continue;
+        for (let k = c; k < n; k++) A[r][k] -= f * A[c][k];
+        b[r] -= f * b[c];
+      }
     }
+    const x = new Array(n).fill(0);
+    for (let r = n - 1; r >= 0; r--) {
+      let s = b[r];
+      for (let k = r + 1; k < n; k++) s -= A[r][k] * x[k];
+      x[r] = s / A[r][r];
+    }
+    return x;
+  }
+
+  // Ma trận đồng nhất H: điểm (x,y) của trang đầu ra -> điểm tương ứng trên ảnh gốc
+  function homography(dst, src) {
+    const A = [], b = [];
+    for (let i = 0; i < 4; i++) {
+      const [x, y] = dst[i], [u, v] = src[i];
+      A.push([x, y, 1, 0, 0, 0, -x * u, -y * u]); b.push(u);
+      A.push([0, 0, 0, x, y, 1, -x * v, -y * v]); b.push(v);
+    }
+    const h = solveLinear(A, b);
+    return [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]];
+  }
+
+  // Nắn phẳng phần trong 4 góc về hình chữ nhật đúng khổ giấy
+  function warpToPage(full, pts) {
+    const P = [0, 1, 2, 3].map(i => [pts[2 * i], pts[2 * i + 1]]);
+    const [tl, tr, br, bl] = P;
+    const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    let w = Math.round(Math.max(d(tl, tr), d(bl, br)));
+    let h = Math.round(Math.max(d(tl, bl), d(tr, br)));
+    const s = Math.min(1, 2000 / Math.max(w, h));
+    w = Math.max(1, Math.round(w * s));
+    h = Math.max(1, Math.round(h * s));
+
+    const H = homography([[0, 0], [w, 0], [w, h], [0, h]], P);
+    const SW = full.width, SH = full.height;
+    const src = full.getContext('2d').getImageData(0, 0, SW, SH).data;
+    const out = document.createElement('canvas');
+    out.width = w; out.height = h;
+    const octx = out.getContext('2d');
+    const img = octx.createImageData(w, h), o = img.data;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const den = H[6] * x + H[7] * y + 1;
+        const ix = Math.round((H[0] * x + H[1] * y + H[2]) / den);
+        const iy = Math.round((H[3] * x + H[4] * y + H[5]) / den);
+        const oi = (y * w + x) * 4;
+        if (ix >= 0 && iy >= 0 && ix < SW && iy < SH) {
+          const si = (iy * SW + ix) * 4;
+          o[oi] = src[si]; o[oi + 1] = src[si + 1]; o[oi + 2] = src[si + 2];
+        } else {
+          o[oi] = o[oi + 1] = o[oi + 2] = 255;
+        }
+        o[oi + 3] = 255;
+      }
+    }
+    octx.putImageData(img, 0, 0);
+    return out;
   }
 
   // Giảm cạnh dài xuống tối đa 2000px rồi mã hóa JPEG.
@@ -722,26 +804,10 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     return c;
   }
 
-  // Tự nhận diện khung giấy, trả về góc theo toạ độ của canvas hoặc null.
-  async function autoDetect(canvas) {
-    try {
-      const wait = new Promise((_, rej) => setTimeout(() => rej(new Error('Hết thời gian chờ')), 25000));
-      const cv = await Promise.race([loadOpenCV(), wait]);
-      const k = Math.min(1, 1000 / Math.max(canvas.width, canvas.height));
-      const small = drawToCanvas(canvas, 1000);
-      const q = detectPage(cv, small);
-      return q ? q.map(v => v / k) : null;
-    } catch (err) {
-      console.warn('Không nhận diện được khung giấy:', err);
-      return null;
-    }
-  }
-
   // Tạo ảnh trang từ canvas nguồn và góc (nếu có).
   async function renderPage(canvas, quad) {
     if (!quad) return { blob: await encodeJpeg(canvas), cropped: false };
-    const cv = await loadOpenCV();
-    return { blob: await encodeJpeg(warpToPage(cv, canvas, quad)), cropped: true };
+    return { blob: await encodeJpeg(warpToPage(canvas, quad)), cropped: true };
   }
 
   // ---------- Hộp chỉnh 4 góc trang ----------

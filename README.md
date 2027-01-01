@@ -21,13 +21,12 @@
 | Đọc Word (.docx) | mammoth.js (`lib/`) | Hình ảnh trong Word được thay bằng `[hình]` |
 | Đọc Excel (.xlsx, .xls) | SheetJS (`lib/`) | Mỗi sheet thành một bảng |
 | Dựng PDF từ Word / Excel | pdf-lib + font DejaVu (`fonts/`) | Chữ thật, chọn và tìm kiếm được |
-| Nhận diện khung giấy | OpenCV.js (jsDelivr CDN) | Tải khi chụp lần đầu, khoảng 10 MB |
+| Nhận diện khung giấy | Thuật toán viết bằng JavaScript (Otsu, liên thông, nắn phối cảnh) | Không cần tải thêm thư viện |
 
 ## Thư viện và giấy phép
 
 - [pdf.js](https://github.com/mozilla/pdf.js) 3.11.174, Apache 2.0 (CDN)
 - [pdf-lib](https://github.com/Hopding/pdf-lib) 1.17.1, MIT (CDN)
-- [OpenCV.js](https://github.com/TechStark/opencv-js) 4.10.0, Apache 2.0 (CDN)
 - [fontkit](https://github.com/foliojs/fontkit), MIT (`lib/fontkit.umd.min.js`)
 - [mammoth.js](https://github.com/mwilliamson/mammoth.js), BSD (`lib/mammoth.browser.min.js`)
 - [SheetJS xlsx](https://sheetjs.com/), Apache 2.0 (`lib/xlsx.full.min.js`)
@@ -37,7 +36,7 @@ Chi tiết giấy phép các file trong `lib/` xem `lib/LICENSES.txt`.
 
 ## Chạy thử
 
-Mở file `index.html` bằng trình duyệt hiện đại (Chrome, Edge, Safari, Firefox). Cần có mạng để tải thư viện từ CDN. Chức năng chụp camera cần quyền truy cập camera và hoạt động tốt nhất trên điện thoại.
+Mở file `index.html` bằng trình duyệt hiện đại (Chrome, Edge, Safari, Firefox). Cần có mạng để tải pdf.js và pdf-lib từ CDN. Chức năng chụp camera cần quyền truy cập camera và hoạt động tốt nhất trên điện thoại.
 
 ## Triển khai miễn phí với GitHub Pages
 
