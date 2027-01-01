@@ -35,6 +35,8 @@ h2{font-size:1.05rem;margin:0 0 14px}
 .custom label{font-size:.9rem;display:block;margin-bottom:4px}
 .custom output{font-weight:600;color:var(--primary)}
 input[type=range]{width:100%;accent-color:var(--primary)}
+.keep{display:flex;gap:8px;align-items:flex-start;margin-top:16px;font-size:.95rem;cursor:pointer}
+.keep input{margin-top:4px;accent-color:var(--primary)}
 .note{font-size:.85rem;color:#854d0e;background:#fffbeb;border:1px solid #fde68a;padding:10px 12px;border-radius:8px;margin-top:14px}
 button{font:inherit;border:0;border-radius:10px;padding:13px 18px;background:var(--primary);color:#fff;font-weight:600;cursor:pointer;width:100%;transition:.15s}
 button:hover:not(:disabled){background:var(--primary-d)}
@@ -115,8 +117,13 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       </div>
     </div>
 
+    <label class="keep">
+      <input type="checkbox" id="keepText" checked>
+      <span>Giữ lớp chữ có thể chọn và tìm kiếm (áp dụng cho Cân bằng, Mạnh, Tùy chỉnh)</span>
+    </label>
+
     <p class="note" id="modeNote">
-      <b>Lưu ý:</b> Chế độ Cân bằng, Mạnh và Tùy chỉnh chuyển mỗi trang thành ảnh, nên chữ sẽ không còn chọn hoặc tìm kiếm được. Nếu cần giữ chữ, hãy dùng chế độ Nhẹ.
+      <b>Lưu ý:</b> Các chế độ nén ảnh chuyển mỗi trang thành ảnh. Khi bật tùy chọn trên, chữ được giữ lại dưới dạng lớp văn bản ẩn để chọn và tìm kiếm, nên vị trí có thể lệch nhẹ so với ảnh. Nếu cần giữ đúng định dạng gốc, hãy dùng chế độ Nhẹ.
     </p>
   </section>
 
@@ -150,6 +157,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script src="lib/fontkit.umd.min.js"></script>
 <script>
 (() => {
   'use strict';
@@ -245,11 +253,30 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     return doc.save({ useObjectStreams: true });
   }
 
+  // Font Unicode để ghi lớp chữ ẩn (hỗ trợ tiếng Việt).
+  let fontBytesPromise = null;
+  function loadFontBytes() {
+    if (!fontBytesPromise) {
+      fontBytesPromise = fetch('fonts/DejaVuSans.ttf').then(r => {
+        if (!r.ok) throw new Error('Không tải được font');
+        return r.arrayBuffer();
+      });
+    }
+    return fontBytesPromise;
+  }
+
   // Chế độ raster: vẽ từng trang bằng pdf.js, nén thành JPEG, ghép lại bằng pdf-lib.
-  async function compressRaster(buf, dpi, quality, onPage) {
+  // Nếu keepText bật: thêm lớp chữ ẩn (opacity 0) lấy từ tệp gốc để chọn và tìm kiếm được.
+  async function compressRaster(buf, dpi, quality, keepText, onPage) {
     const src = await pdfjsLib.getDocument({ data: buf.slice(0) }).promise;
     const out = await PDFLib.PDFDocument.create();
     const scale = dpi / 72;
+
+    let font = null;
+    if (keepText && window.fontkit) {
+      out.registerFontkit(fontkit);
+      font = await out.embedFont(await loadFontBytes(), { subset: true });
+    }
 
     for (let i = 1; i <= src.numPages; i++) {
       const page = await src.getPage(i);
@@ -271,7 +298,22 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       const p = out.addPage([base.width, base.height]);
       p.drawImage(img, { x: 0, y: 0, width: base.width, height: base.height });
 
-      canvas.width = canvas.height = 0;                 // giải phóng bộ nhớ
+      if (font) {
+        const tc = await page.getTextContent();
+        for (const item of tc.items) {
+          if (!item.str || !item.str.trim()) continue;
+          // Đổi tọa độ chữ từ không gian PDF sang không gian trang (gốc trên-trái, đơn vị pt)
+          const t = pdfjsLib.Util.transform(base.transform, item.transform);
+          const size = Math.hypot(t[2], t[3]);
+          try {
+            p.drawText(item.str, { x: t[4], y: base.height - t[5], size, font, opacity: 0 });
+          } catch (e) {
+            // Bỏ qua đoạn chữ chứa ký tự font không hỗ trợ
+          }
+        }
+      }
+
+      canvas.width = canvas.height = 0;                // giải phóng bộ nhớ
       page.cleanup();
       onPage(i, src.numPages);
     }
@@ -297,7 +339,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       const opt = getOptions();
       const bytes = opt.mode === 'light'
         ? await compressLight(buf)
-        : await compressRaster(buf, opt.dpi, opt.q, (i, n) =>
+        : await compressRaster(buf, opt.dpi, opt.q, $('keepText').checked, (i, n) =>
             setStatus(`Đang xử lý trang ${i}/${n}…`, i / n));
 
       const smaller = bytes.byteLength < file.size;

@@ -15,14 +15,16 @@
 | Chế độ | Phương pháp | Giữ chữ có thể chọn |
 |---|---|---|
 | Nhẹ | Tối ưu cấu trúc PDF (pdf-lib) | Có |
-| Cân bằng / Mạnh / Tùy chỉnh | Vẽ từng trang bằng pdf.js, nén JPEG, ghép lại bằng pdf-lib | Không |
+| Cân bằng / Mạnh / Tùy chỉnh | Vẽ từng trang bằng pdf.js, nén JPEG, ghép lại bằng pdf-lib | Có, nếu bật "Giữ lớp chữ" (mặc định bật) |
 
-Chế độ raster làm giảm dung lượng mạnh nhưng chữ sẽ thành ảnh. Với tài liệu cần giữ văn bản, hãy dùng chế độ Nhẹ.
+Chế độ raster làm giảm dung lượng mạnh. Khi bật "Giữ lớp chữ", chữ được ghi lại dưới dạng lớp văn bản ẩn để chọn và tìm kiếm, nhưng vị trí có thể lệch nhẹ so với ảnh. Với tài liệu cần giữ đúng định dạng gốc, hãy dùng chế độ Nhẹ.
 
 ## Thư viện sử dụng (qua CDN)
 
 - [pdf.js](https://github.com/mozilla/pdf.js) 3.11.174, Apache 2.0
 - [pdf-lib](https://github.com/Hopding/pdf-lib) 1.17.1, MIT
+- [fontkit](https://github.com/foliojs/fontkit) (đi kèm trong `lib/`), MIT
+- Font [DejaVu Sans](https://dejavu-fonts.github.io/) (trong `fonts/`), giấy phép xem `fonts/LICENSE-DejaVu.txt`
 
 ## Chạy thử
 
