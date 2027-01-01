@@ -279,7 +279,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   </div>
 </div>
 
-<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v12, OCR 300 dpi)</footer>
+<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v13, OCR 300 dpi, làm rõ ảnh)</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
@@ -461,6 +461,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
           octx.fillStyle = '#fff';
           octx.fillRect(0, 0, oc.width, oc.height);
           await page.render({ canvasContext: octx, viewport: page.getViewport({ scale: ocrScale }) }).promise;
+          enhanceForOcr(oc);
           const r = await worker.recognize(oc);
           drawOcrWords(p, r.data.words || [],
             { x: 0, y: 0, w: base.width, h: base.height, cw: oc.width, ch: oc.height }, font);
@@ -1735,6 +1736,31 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     return w;
   }
 
+  // Làm rõ ảnh trước khi OCR: chuyển xám và kéo giãn tương phản (1%–99%).
+  // Chỉ áp dụng cho bản dùng để nhận dạng, không ảnh hưởng ảnh trong PDF.
+  function enhanceForOcr(canvas) {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height), d = img.data;
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < d.length; i += 4) {
+      const g = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0;
+      d[i] = d[i + 1] = d[i + 2] = g;
+      hist[g]++;
+    }
+    const total = canvas.width * canvas.height;
+    let lo = 0, hi = 255, acc = 0;
+    for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= total * 0.01) { lo = v; break; } }
+    acc = 0;
+    for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= total * 0.01) { hi = v; break; } }
+    const span = Math.max(1, hi - lo);
+    for (let i = 0; i < d.length; i += 4) {
+      const v = Math.max(0, Math.min(255, Math.round((d[i] - lo) * 255 / span)));
+      d[i] = d[i + 1] = d[i + 2] = v;
+    }
+    ctx.putImageData(img, 0, 0);
+    return canvas;
+  }
+
   // rect: vị trí ảnh trên trang (pt) và kích thước ảnh nhận dạng (px)
   function drawOcrWords(page, words, rect, font) {
     const sx = rect.w / rect.cw, sy = rect.h / rect.ch;
@@ -1772,6 +1798,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
         page.drawImage(img, { x, y, width: w, height: h });
         if (worker) {
           const canvas = await blobToCanvas(p.blob);
+          enhanceForOcr(canvas);
           const r = await worker.recognize(canvas);
           drawOcrWords(page, r.data.words || [],
             { x, y, w, h, cw: canvas.width, ch: canvas.height }, font);
