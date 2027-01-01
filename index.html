@@ -64,6 +64,12 @@ input[type=range]{width:100%;accent-color:var(--primary)}
 #camVideo{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none}
 .cam-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .thumb.dragging{opacity:.6;outline:2px dashed #0f766e;outline-offset:2px}
+.support-fold{margin:24px auto 8px;max-width:420px;text-align:center;color:var(--muted);font-size:.9rem}
+.support-fold summary{cursor:pointer;list-style:none;display:inline-block;padding:6px 12px;border-radius:999px;background:#f1f5f9}
+.support-fold summary::-webkit-details-marker{display:none}
+.support-body{margin-top:12px;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px}
+.support-body img{display:block;max-width:200px;width:100%;margin:0 auto}
+.support-body p{margin:8px 0 0}
 .undo-bar{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;gap:14px;align-items:center;background:#1e293b;color:#fff;padding:10px 16px;border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.25);z-index:50}
 .undo-bar button{background:transparent;color:#67e8f9;border:0;font-weight:600;cursor:pointer}
 .undo-bar[hidden]{display:none}
@@ -219,12 +225,14 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     <div class="msg err hidden" id="errMsg"></div>
   </section>
 
-  <section class="card hidden" id="supportCard">
-    <h2>Ủng hộ dự án</h2>
-    <p style="margin:0 0 14px;color:var(--muted)">Ứng dụng này miễn phí. Nếu thấy hữu ích, bạn có thể ủng hộ tự nguyện để duy trì và phát triển thêm. Cảm ơn bạn!</p>
-    <img id="supportQr" alt="Mã QR ủng hộ" style="display:block;max-width:220px;width:100%;margin:0 auto">
-    <p id="supportInfo" style="text-align:center;margin:12px 0 0;font-size:.95rem"></p>
-  </section>
+  <details class="support-fold hidden" id="supportCard">
+    <summary>☕ Ủng hộ dự án (tự nguyện)</summary>
+    <div class="support-body">
+      <p>Ứng dụng này miễn phí. Nếu thấy hữu ích, bạn có thể ủng hộ tự nguyện để duy trì và phát triển thêm. Cảm ơn bạn!</p>
+      <img id="supportQr" alt="Mã QR ủng hộ">
+      <p id="supportInfo"></p>
+    </div>
+  </details>
 </main>
 
 <div class="modal hidden" id="camModal">
