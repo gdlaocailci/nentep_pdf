@@ -55,6 +55,9 @@ input[type=range]{width:100%;accent-color:var(--primary)}
 #camCanvas{display:block;width:auto;max-width:100%;max-height:60vh;margin:0 auto;touch-action:none}
 #camVideo{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none}
 .cam-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.cam-strip{display:flex;gap:6px;overflow-x:auto;min-height:56px;margin:8px 0}
+.cam-strip img,.cam-strip .ph{height:56px;width:44px;object-fit:cover;border-radius:4px;border:1px solid #cbd5e1;flex:0 0 auto}
+.cam-strip .ph{display:flex;align-items:center;justify-content:center;font-size:.7rem;color:#64748b;background:#f1f5f9}
 .modal{position:fixed;inset:0;background:rgba(15,23,42,.6);display:flex;align-items:center;justify-content:center;padding:12px;z-index:50}
 .modal.hidden{display:none !important}
 .modal-box{background:#fff;border-radius:14px;padding:18px;width:100%;max-width:680px;max-height:95vh;overflow:auto}
@@ -217,6 +220,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       <canvas id="camCanvas"></canvas>
     </div>
     <p class="note" id="camHint" style="margin:10px 0"></p>
+    <div class="cam-strip" id="camStrip"></div>
     <div class="modal-actions">
       <span id="camCount" style="color:var(--muted);margin-right:auto"></span>
       <label class="keep"><input type="checkbox" id="camAuto" checked><span>Tự nhận diện</span></label>
@@ -247,7 +251,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   </div>
 </div>
 
-<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v3)</footer>
+<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v4, chụp liên tục)</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
@@ -1247,18 +1251,30 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     scanPages.forEach((p, i) => {
       const el = document.createElement('div');
       el.className = 'thumb';
-      el.innerHTML = `<img src="${p.url}" alt="Trang ${i + 1}">
+      const img = p.pending ? '<div class="ph" style="height:120px">Đang xử lý…</div>' : `<img src="${p.url}" alt="Trang ${i + 1}">`;
+      el.innerHTML = `${img}
         <div>Trang ${i + 1}${p.cropped ? ' · đã cắt' : ''}</div>
         <div class="tools">
           <button data-a="left" data-i="${i}" title="Chuyển lên trước">◀</button>
-          <button data-a="edit" data-i="${i}" title="Chỉnh 4 góc">✎</button>
+          <button data-a="edit" data-i="${i}" title="Chỉnh 4 góc" ${p.pending ? 'disabled' : ''}>✎</button>
           <button data-a="del" data-i="${i}" title="Xóa trang">✕</button>
           <button data-a="right" data-i="${i}" title="Chuyển ra sau">▶</button>
         </div>`;
       box.appendChild(el);
     });
-    $('scanCount').textContent = scanPages.length ? scanPages.length + ' trang' : '';
-    $('scanBtn').disabled = scanPages.length === 0;
+    // dải ảnh trong cửa sổ camera: 6 trang gần nhất
+    const strip = $('camStrip');
+    if (strip) {
+      strip.innerHTML = '';
+      scanPages.slice(-6).forEach(p => {
+        if (p.pending || !p.url) strip.insertAdjacentHTML('beforeend', '<div class="ph">…</div>');
+        else strip.insertAdjacentHTML('beforeend', `<img src="${p.url}" alt="">`);
+      });
+      strip.scrollLeft = strip.scrollWidth;
+    }
+    const pending = scanPages.filter(p => p.pending).length;
+    $('scanCount').textContent = scanPages.length ? scanPages.length + ' trang' + (pending ? ' · đang xử lý ' + pending : '') : '';
+    $('scanBtn').disabled = scanPages.length === 0 || pending > 0;
     $('scanClear').classList.toggle('hidden', scanPages.length === 0);
     $('scanBtn').textContent = $('scanCompress').checked ? 'Tạo và nén PDF' : 'Tạo PDF';
   }
@@ -1406,6 +1422,9 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       showErr('Không mở được camera. Hãy cho phép dùng camera, hoặc dùng "Chọn ảnh có sẵn".');
       return;
     }
+    try {   // yêu cầu lấy nét liên tục (nếu máy hỗ trợ) để chữ đều nét hơn
+      await camStream.getVideoTracks()[0].applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+    } catch (err) { /* máy không hỗ trợ: bỏ qua */ }
     camVideo.srcObject = camStream;
     await camVideo.play().catch(() => {});
     if (!camVideo.videoWidth) await new Promise(r => { camVideo.onloadedmetadata = r; });
@@ -1433,35 +1452,48 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     renderScan();
   }
 
-  // Chụp ảnh độ phân giải cao. Nếu đang tự nhận diện, bắt lại khung trên ảnh lớn cho chính xác hơn.
-  async function camShot() {
+  // Xử lý từng trang ở nền, theo thứ tự: bạn chụp trang tiếp ngay, không phải chờ
+  let camChain = Promise.resolve(), camPending = 0;
+  const quadPx = (q, w, h) => q.flatMap(p => [p.x * w, p.y * h]);
+
+  async function processShot(src, page, snapQuad, isManual, autoOn) {
+    let quad = null;
+    if (isManual) quad = quadPx(snapQuad, page.w, page.h);
+    else if (autoOn) quad = await autoDetect(src);
+    if (!quad && snapQuad && !isManual) quad = quadPx(snapQuad, page.w, page.h);
+    const srcBlob = await encodeJpeg(src);
+    const r = await renderPage(src, quad);
+    Object.assign(page, {
+      srcBlob, quad, blob: r.blob, url: URL.createObjectURL(r.blob),
+      cropped: r.cropped, pending: false
+    });
+  }
+
+  // Chụp ngay: lấy ảnh và khung hiện tại, rồi trả lại màn hình để chụp trang tiếp theo
+  function camShot() {
     if (!camStream || camVideo.readyState < 2) return;
-    const shot = $('camShot');
-    shot.disabled = true;
-    try {
-      const vw = camVideo.videoWidth, vh = camVideo.videoHeight;
-      const k = Math.min(1, 2000 / Math.max(vw, vh));
-      const src = document.createElement('canvas');
-      src.width = Math.round(vw * k); src.height = Math.round(vh * k);
-      src.getContext('2d').drawImage(camVideo, 0, 0, src.width, src.height);
-      const w = src.width, h = src.height;
-      let quad = null;
-      if (camState !== 'manual' && $('camAuto').checked) quad = await autoDetect(src);
-      if (!quad && camQuad) quad = camQuad.flatMap(p => [p.x * w, p.y * h]);
-      const srcBlob = await encodeJpeg(src);
-      const r = await renderPage(src, quad);
-      scanPages.push({ srcBlob, w, h, quad, blob: r.blob, url: URL.createObjectURL(r.blob), cropped: r.cropped });
-      camShots++;
-      $('camCount').textContent = 'Đã chụp ' + camShots + ' trang';
-      // Trang sau tự nhận diện lại từ đầu
-      camQuad = null; camState = 'none'; camMisses = 0;
-      renderScan();
-    } catch (err) {
-      console.error(err);
-      showErr('Không chụp được trang, hãy thử lại.');
-    } finally {
-      shot.disabled = false;
-    }
+    const vw = camVideo.videoWidth, vh = camVideo.videoHeight;
+    const k = Math.min(1, 2000 / Math.max(vw, vh));
+    const src = document.createElement('canvas');
+    src.width = Math.round(vw * k); src.height = Math.round(vh * k);
+    src.getContext('2d').drawImage(camVideo, 0, 0, src.width, src.height);
+    const isManual = camState === 'manual';
+    const snapQuad = camQuad ? camQuad.map(p => ({ x: p.x, y: p.y })) : null;
+    const autoOn = $('camAuto').checked;
+    const page = { srcBlob: null, w: src.width, h: src.height, quad: null, blob: null, url: null, cropped: false, pending: true };
+    scanPages.push(page);
+    camShots++; camPending++;
+    camQuad = null; camState = 'none'; camMisses = 0;      // trang sau tự nhận diện lại từ đầu
+    updateCamCount();
+    renderScan();
+    camChain = camChain
+      .then(() => processShot(src, page, snapQuad, isManual, autoOn))
+      .catch(err => { console.error(err); showErr('Một trang không xử lý được, hãy chụp lại trang đó.'); scanPages = scanPages.filter(p => p !== page); })
+      .finally(() => { camPending--; updateCamCount(); renderScan(); });
+  }
+
+  function updateCamCount() {
+    $('camCount').textContent = 'Đã chụp ' + camShots + ' trang' + (camPending ? ' · đang xử lý ' + camPending : '');
   }
 
   $('camOpen').addEventListener('click', openCam);
