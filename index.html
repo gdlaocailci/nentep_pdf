@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nén tệp PDF – Xử lý ngay trên trình duyệt</title>
+<meta name="description" content="Nén tệp PDF ngay trên trình duyệt. Tệp không được tải lên máy chủ.">
+<style>
+:root{--primary:#1d4ed8;--primary-d:#1e40af;--bg:#f1f5f9;--card:#fff;--text:#0f172a;--muted:#64748b;--border:#e2e8f0;--ok:#15803d;--err:#b91c1c}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
+header{background:linear-gradient(135deg,#1e3a8a,#2563eb);color:#fff;padding:32px 16px 48px;text-align:center}
+header h1{margin:0 0 6px;font-size:1.75rem}
+header p{margin:0;opacity:.92}
+main{max-width:760px;margin:-28px auto 0;padding:0 16px}
+.card{background:var(--card);border-radius:14px;box-shadow:0 4px 18px rgba(15,23,42,.08);padding:24px;margin-bottom:18px}
+h2{font-size:1.05rem;margin:0 0 14px}
+.drop{display:block;border:2px dashed #93c5fd;border-radius:12px;padding:36px 16px;text-align:center;cursor:pointer;transition:.2s;background:#f8fbff}
+.drop:hover,.drop.over{border-color:var(--primary);background:#eff6ff}
+.drop strong{display:block;font-size:1.05rem}
+.drop small{color:var(--muted)}
+#file{display:none}
+.fileinfo{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;background:#f8fafc;border:1px solid var(--border);border-radius:10px;margin-top:14px}
+.fileinfo #fileName{word-break:break-all;font-weight:600}
+.fileinfo #fileSize{color:var(--muted);white-space:nowrap}
+.presets{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.preset{border:2px solid var(--border);border-radius:10px;padding:12px;cursor:pointer;background:#fff;transition:.15s}
+.preset:hover{border-color:#93c5fd}
+.preset input{display:none}
+.preset.sel{border-color:var(--primary);background:#eff6ff}
+.preset b{display:block}
+.preset small{color:var(--muted);font-size:.82rem}
+.custom{display:none;margin-top:16px;grid-template-columns:1fr 1fr;gap:18px}
+.custom.show{display:grid}
+.custom label{font-size:.9rem;display:block;margin-bottom:4px}
+.custom output{font-weight:600;color:var(--primary)}
+input[type=range]{width:100%;accent-color:var(--primary)}
+.note{font-size:.85rem;color:#854d0e;background:#fffbeb;border:1px solid #fde68a;padding:10px 12px;border-radius:8px;margin-top:14px}
+button{font:inherit;border:0;border-radius:10px;padding:13px 18px;background:var(--primary);color:#fff;font-weight:600;cursor:pointer;width:100%;transition:.15s}
+button:hover:not(:disabled){background:var(--primary-d)}
+button:disabled{background:#94a3b8;cursor:not-allowed}
+.dl{display:block;text-align:center;text-decoration:none;background:var(--ok);color:#fff;border-radius:10px;padding:13px 18px;font-weight:600;margin-top:12px}
+.dl:hover{background:#166534}
+.progress{height:10px;background:#e2e8f0;border-radius:99px;overflow:hidden;margin:16px 0 6px}
+.progress div{height:100%;width:0;background:linear-gradient(90deg,#2563eb,#14b8a6);transition:width .2s}
+#status{font-size:.9rem;color:var(--muted);min-height:1.3em}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;text-align:center}
+.stats div{background:#f8fafc;border-radius:10px;padding:12px}
+.stats b{display:block;font-size:1.15rem}
+.stats small{color:var(--muted)}
+.stats .good b{color:var(--ok)}
+.msg{margin-top:12px;font-size:.95rem}
+.err{color:var(--err)}
+.hidden{display:none !important}
+.privacy{display:flex;gap:10px;align-items:flex-start;font-size:.9rem;color:#166534;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:12px 14px;margin-bottom:18px}
+footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32px}
+@media(max-width:640px){.presets{grid-template-columns:1fr 1fr}.custom{grid-template-columns:1fr}.stats{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Nén tệp PDF</h1>
+  <p>Giảm dung lượng PDF nhanh chóng, an toàn ngay trên trình duyệt</p>
+</header>
+
+<main>
+  <div class="privacy">
+    <span>🔒</span>
+    <span>Tệp của bạn <b>không được tải lên máy chủ</b>. Toàn bộ quá trình nén diễn ra trên máy tính hoặc điện thoại của bạn.</span>
+  </div>
+
+  <section class="card">
+    <h2>1. Chọn tệp PDF</h2>
+    <label class="drop" id="drop" for="file">
+      <strong>Kéo thả tệp PDF vào đây</strong>
+      <small>hoặc nhấn để chọn tệp từ thiết bị</small>
+    </label>
+    <input type="file" id="file" accept="application/pdf,.pdf">
+    <div class="fileinfo hidden" id="fileInfo">
+      <div id="fileName"></div>
+      <span id="fileSize"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>2. Chọn mức nén</h2>
+    <div class="presets" id="presets">
+      <label class="preset" data-v="light">
+        <input type="radio" name="mode" value="light"><b>Nhẹ</b>
+        <small>Giữ nguyên chữ, giảm ít</small>
+      </label>
+      <label class="preset sel" data-v="balanced">
+        <input type="radio" name="mode" value="balanced" checked><b>Cân bằng</b>
+        <small>150 dpi · chất lượng 75%</small>
+      </label>
+      <label class="preset" data-v="strong">
+        <input type="radio" name="mode" value="strong"><b>Mạnh</b>
+        <small>100 dpi · chất lượng 60%</small>
+      </label>
+      <label class="preset" data-v="custom">
+        <input type="radio" name="mode" value="custom"><b>Tùy chỉnh</b>
+        <small>Tự đặt dpi và chất lượng</small>
+      </label>
+    </div>
+
+    <div class="custom" id="custom">
+      <div>
+        <label for="dpi">Độ phân giải: <output id="dpiOut">150</output> dpi</label>
+        <input type="range" id="dpi" min="72" max="300" step="6" value="150">
+      </div>
+      <div>
+        <label for="quality">Chất lượng ảnh: <output id="qOut">75</output>%</label>
+        <input type="range" id="quality" min="30" max="95" step="5" value="75">
+      </div>
+    </div>
+
+    <p class="note" id="modeNote">
+      <b>Lưu ý:</b> Chế độ Cân bằng, Mạnh và Tùy chỉnh chuyển mỗi trang thành ảnh, nên chữ sẽ không còn chọn hoặc tìm kiếm được. Nếu cần giữ chữ, hãy dùng chế độ Nhẹ.
+    </p>
+  </section>
+
+  <section class="card">
+    <h2>3. Nén và tải về</h2>
+    <button id="btn" disabled>Nén tệp</button>
+    <div class="progress hidden" id="progressWrap"><div id="bar"></div></div>
+    <div id="status"></div>
+
+    <div class="hidden" id="result">
+      <div class="stats" style="margin-top:16px">
+        <div><small>Dung lượng gốc</small><b id="sOrig">–</b></div>
+        <div><small>Sau khi nén</small><b id="sNew">–</b></div>
+        <div class="good"><small>Giảm được</small><b id="sSave">–</b></div>
+      </div>
+      <div class="msg" id="resultMsg"></div>
+      <a class="dl" id="dl" href="#" download>Tải tệp đã nén</a>
+    </div>
+    <div class="msg err hidden" id="errMsg"></div>
+  </section>
+</main>
+
+<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn.</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script>
+(() => {
+  'use strict';
+
+  const $ = id => document.getElementById(id);
+  const fileInput = $('file'), drop = $('drop'), btn = $('btn');
+  const custom = $('custom'), dpiIn = $('dpi'), qIn = $('quality');
+  const PRESETS = {
+    light:    { mode: 'light' },
+    balanced: { mode: 'raster', dpi: 150, q: 75 },
+    strong:   { mode: 'raster', dpi: 100, q: 60 },
+  };
+
+  let file = null, downloadUrl = null;
+
+  if (window.pdfjsLib) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  }
+
+  // ---------- Tiện ích giao diện ----------
+  const fmt = b => b < 1024 ? b + ' B'
+    : b < 1048576 ? (b / 1024).toFixed(1) + ' KB'
+    : (b / 1048576).toFixed(2) + ' MB';
+
+  const showErr = msg => { $('errMsg').textContent = msg; $('errMsg').classList.remove('hidden'); };
+  const clearErr = () => $('errMsg').classList.add('hidden');
+  const setStatus = (text, pct) => {
+    $('status').textContent = text;
+    if (pct !== undefined) {
+      $('progressWrap').classList.remove('hidden');
+      $('bar').style.width = Math.round(pct * 100) + '%';
+    }
+  };
+
+  // ---------- Chọn tệp ----------
+  function setFile(f) {
+    clearErr();
+    if (!f) return;
+    if (f.type !== 'application/pdf' && !/\.pdf$/i.test(f.name)) {
+      showErr('Tệp này không phải PDF. Vui lòng chọn tệp .pdf.');
+      return;
+    }
+    file = f;
+    $('fileName').textContent = f.name;
+    $('fileSize').textContent = fmt(f.size);
+    $('fileInfo').classList.remove('hidden');
+    btn.disabled = false;
+    $('result').classList.add('hidden');
+    setStatus('');
+    $('progressWrap').classList.add('hidden');
+  }
+
+  fileInput.addEventListener('change', e => setFile(e.target.files[0]));
+  ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault(); drop.classList.add('over');
+  }));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault(); drop.classList.remove('over');
+  }));
+  drop.addEventListener('drop', e => setFile(e.dataTransfer.files[0]));
+
+  // ---------- Chọn chế độ ----------
+  document.querySelectorAll('.preset').forEach(el => el.addEventListener('click', () => {
+    document.querySelectorAll('.preset').forEach(p => p.classList.remove('sel'));
+    el.classList.add('sel');
+    el.querySelector('input').checked = true;
+    custom.classList.toggle('show', el.dataset.v === 'custom');
+  }));
+  dpiIn.addEventListener('input', () => $('dpiOut').textContent = dpiIn.value);
+  qIn.addEventListener('input', () => $('qOut').textContent = qIn.value);
+
+  function getOptions() {
+    const v = document.querySelector('input[name=mode]:checked').value;
+    if (v === 'custom') return { mode: 'raster', dpi: +dpiIn.value, q: +qIn.value };
+    return PRESETS[v];
+  }
+
+  // ---------- Thuật toán nén ----------
+  // Chế độ Nhẹ: lưu lại cấu trúc PDF với object streams, không đụng tới ảnh và chữ.
+  async function compressLight(buf) {
+    const doc = await PDFLib.PDFDocument.load(buf, { ignoreEncryption: true });
+    return doc.save({ useObjectStreams: true });
+  }
+
+  // Chế độ raster: vẽ từng trang bằng pdf.js, nén thành JPEG, ghép lại bằng pdf-lib.
+  async function compressRaster(buf, dpi, quality, onPage) {
+    const src = await pdfjsLib.getDocument({ data: buf.slice(0) }).promise;
+    const out = await PDFLib.PDFDocument.create();
+    const scale = dpi / 72;
+
+    for (let i = 1; i <= src.numPages; i++) {
+      const page = await src.getPage(i);
+      const base = page.getViewport({ scale: 1 });      // kích thước theo điểm (pt)
+      const vp = page.getViewport({ scale });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.floor(vp.width);
+      canvas.height = Math.floor(vp.height);
+      const ctx = canvas.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+      const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', quality / 100));
+      if (!blob) throw new Error('Không tạo được ảnh cho trang ' + i);
+      const img = await out.embedJpg(await blob.arrayBuffer());
+
+      const p = out.addPage([base.width, base.height]);
+      p.drawImage(img, { x: 0, y: 0, width: base.width, height: base.height });
+
+      canvas.width = canvas.height = 0;                 // giải phóng bộ nhớ
+      page.cleanup();
+      onPage(i, src.numPages);
+    }
+    src.destroy();
+    return out.save({ useObjectStreams: true });
+  }
+
+  // ---------- Nút nén ----------
+  btn.addEventListener('click', async () => {
+    if (!file) return;
+    clearErr();
+    if (!window.pdfjsLib || !window.PDFLib) {
+      showErr('Không tải được thư viện xử lý PDF. Vui lòng kiểm tra kết nối mạng và tải lại trang.');
+      return;
+    }
+
+    btn.disabled = true;
+    $('result').classList.add('hidden');
+    setStatus('Đang đọc tệp…', 0);
+
+    try {
+      const buf = await file.arrayBuffer();
+      const opt = getOptions();
+      const bytes = opt.mode === 'light'
+        ? await compressLight(buf)
+        : await compressRaster(buf, opt.dpi, opt.q, (i, n) =>
+            setStatus(`Đang xử lý trang ${i}/${n}…`, i / n));
+
+      const smaller = bytes.byteLength < file.size;
+      const finalBytes = smaller ? bytes : new Uint8Array(buf);
+
+      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+      downloadUrl = URL.createObjectURL(new Blob([finalBytes], { type: 'application/pdf' }));
+      const dl = $('dl');
+      dl.href = downloadUrl;
+      dl.download = file.name.replace(/\.pdf$/i, '') + '_nen.pdf';
+
+      $('sOrig').textContent = fmt(file.size);
+      $('sNew').textContent = fmt(finalBytes.byteLength);
+      const pct = Math.max(0, Math.round((1 - finalBytes.byteLength / file.size) * 100));
+      $('sSave').textContent = pct + '%';
+
+      $('resultMsg').textContent = smaller
+        ? 'Nén thành công. Bạn có thể tải tệp về.'
+        : 'Tệp sau khi nén không nhỏ hơn tệp gốc, nên hệ thống giữ nguyên tệp gốc. Hãy thử chế độ Mạnh hoặc giảm dpi.';
+      $('result').classList.remove('hidden');
+      setStatus('Hoàn tất.', 1);
+    } catch (err) {
+      console.error(err);
+      const name = err && err.name;
+      showErr(name === 'PasswordException'
+        ? 'Tệp PDF này có mật khẩu nên không thể nén.'
+        : 'Không thể xử lý tệp này. Tệp có thể bị hỏng hoặc được bảo vệ.');
+      setStatus('');
+      $('progressWrap').classList.add('hidden');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+})();
+</script>
+</body>
+</html>
