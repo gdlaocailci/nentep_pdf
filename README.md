@@ -1,3 +1,5 @@
+<p align="center"><img src="icon.svg" alt="Biểu tượng Công cụ nén PDF" width="128"></p>
+
 # Công cụ nén PDF
 
 Ứng dụng web một trang, chạy hoàn toàn trên trình duyệt. Tệp **không được tải lên máy chủ**; mọi việc chuyển đổi, nhận diện trang và nén đều diễn ra trên thiết bị của người dùng.
