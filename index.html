@@ -1036,12 +1036,18 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       // Cộng dồn theo từng điểm ảnh trong dòng (nhanh hơn tính lại công thức)
       let nx = H[1] * y + H[2], ny = H[4] * y + H[5], dn = H[7] * y + 1;
       for (let x = 0; x < w; x++, nx += H[0], ny += H[3], dn += H[6]) {
-        const ix = Math.round(nx / dn);
-        const iy = Math.round(ny / dn);
+        const fx = nx / dn, fy = ny / dn;
         const oi = (y * w + x) * 4;
-        if (ix >= 0 && iy >= 0 && ix < SW && iy < SH) {
-          const si = (iy * SW + ix) * 4;
-          o[oi] = src[si]; o[oi + 1] = src[si + 1]; o[oi + 2] = src[si + 2];
+        if (fx >= -0.5 && fy >= -0.5 && fx < SW - 0.5 && fy < SH - 0.5) {
+          // nội suy song tuyến: nét chữ mượt, không răng cưa
+          const x0 = Math.min(SW - 2, Math.max(0, Math.floor(fx)));
+          const y0 = Math.min(SH - 2, Math.max(0, Math.floor(fy)));
+          const ax = Math.min(1, Math.max(0, fx - x0)), ay = Math.min(1, Math.max(0, fy - y0));
+          const i00 = (y0 * SW + x0) * 4, i10 = i00 + SW * 4;
+          const w00 = (1 - ax) * (1 - ay), w01 = ax * (1 - ay), w10 = (1 - ax) * ay, w11 = ax * ay;
+          o[oi] = src[i00] * w00 + src[i00 + 4] * w01 + src[i10] * w10 + src[i10 + 4] * w11;
+          o[oi + 1] = src[i00 + 1] * w00 + src[i00 + 5] * w01 + src[i10 + 1] * w10 + src[i10 + 5] * w11;
+          o[oi + 2] = src[i00 + 2] * w00 + src[i00 + 6] * w01 + src[i10 + 2] * w10 + src[i10 + 6] * w11;
         } else {
           o[oi] = o[oi + 1] = o[oi + 2] = 255;
         }
@@ -1053,7 +1059,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   }
 
   // Giảm cạnh dài xuống tối đa 2000px rồi mã hóa JPEG.
-  function encodeJpeg(canvas) {
+  function encodeJpeg(canvas, quality = 0.85) {
     const k = Math.min(1, 2000 / Math.max(canvas.width, canvas.height));
     let c = canvas;
     if (k < 1) {
@@ -1062,7 +1068,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       c.height = Math.round(canvas.height * k);
       c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
     }
-    return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('JPEG lỗi')), 'image/jpeg', 0.85));
+    return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('JPEG lỗi')), 'image/jpeg', quality));
   }
 
   // Đọc ảnh chụp thành canvas (tối đa 1600px) để lưu và chỉnh góc.
@@ -1119,10 +1125,11 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = d[j] * 0.299 + d[j + 1] * 0.587 + d[j + 2] * 0.114;
     const r = Math.max(6, Math.round(Math.max(W, H) / 60));
     const bg = boxBlur(maxFilter(g, W, H, r), W, H, r * 2);
-    const LO = 45;                                     // dưới mức này coi như chữ đen
+    // Tỉ lệ độ sáng so với nền: ≥ 0,9 là giấy (trắng hẳn), ≤ 0,55 là nét chữ (đen)
+    const LO = 0.55, HI = 0.9;
     for (let i = 0, j = 0; i < n; i++, j += 4) {
-      const x = (g[i] * 255) / (bg[i] + 1);
-      const v = Math.max(0, Math.min(255, ((x - LO) * 255) / (255 - LO)));
+      const t = (g[i] / (bg[i] + 1) - LO) / (HI - LO);
+      const v = 255 * Math.max(0, Math.min(1, t));
       d[j] = d[j + 1] = d[j + 2] = v;
       d[j + 3] = 255;
     }
@@ -1134,7 +1141,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   async function renderPage(canvas, quad) {
     let out = quad ? warpToPage(canvas, quad) : canvas;
     if ($('enhance').checked) out = whitenPage(out);
-    return { blob: await encodeJpeg(out), cropped: !!quad };
+    return { blob: await encodeJpeg(out, 0.93), cropped: !!quad };
   }
 
   // ---------- Hộp chỉnh 4 góc trang ----------
