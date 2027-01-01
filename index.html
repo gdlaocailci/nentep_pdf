@@ -251,7 +251,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   </div>
 </div>
 
-<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v8, giữ nét chữ)</footer>
+<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v9, giữ nét chữ)</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
@@ -963,7 +963,8 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     }
     if (!best) return null;
     const q = quadOf(best.hull);
-    if (!isConvexQuad(q) || polyArea(q) < 0.06 * n) return null;
+    // Khung quá nhỏ so với ảnh thường là nhận nhầm một phần trang: bỏ qua, không cắt
+    if (!isConvexQuad(q) || polyArea(q) < 0.15 * n) return null;
     return q;
   }
 
