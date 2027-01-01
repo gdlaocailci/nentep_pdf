@@ -327,7 +327,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     return out.save({ useObjectStreams: true });
   }
 
-  // ---------- Chuyển Word / Excel sang PDF (chạy trong trình duyệt) ----------
+  // ---------- Chuyển Word / Excel sang PDF (dựng từ chữ thật, giữ chữ chọn được) ----------
   const libs = {};
   function loadScript(src) {
     if (!libs[src]) libs[src] = new Promise((resolve, reject) => {
@@ -340,41 +340,200 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     return libs[src];
   }
 
-  const esc = s => String(s).replace(/[&<>"']/g, c =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const PAGE_W = 595.28, PAGE_H = 841.89, MARGIN = 56;   // A4, đơn vị pt
+  const isSpace = t => /^\s+$/.test(t);
+  const plain = runs => runs.map(r => r.text).join('');
 
-  const DOC_CSS = 'p{margin:0 0 8px} img{max-width:100%} table{border-collapse:collapse;width:100%;margin:6px 0} td,th{border:1px solid #777;padding:3px 5px;vertical-align:top} h1,h2,h3{margin:12px 0 6px}';
-  const SHEET_CSS = 'table{border-collapse:collapse;width:100%;font-size:9pt} td,th{border:1px solid #777;padding:2px 4px;word-break:break-word} h3{font-size:12pt;margin:0 0 6px} .sheet{page-break-after:always} .sheet:last-child{page-break-after:auto}';
+  // Bộ ghi bố cục: tự xuống dòng, ngắt trang, vẽ bảng
+  class TextWriter {
+    constructor(doc, fonts) {
+      this.doc = doc; this.f = fonts;
+      this.newPage();
+    }
+    get width() { return PAGE_W - 2 * MARGIN; }
+    newPage() { this.page = this.doc.addPage([PAGE_W, PAGE_H]); this.y = PAGE_H - MARGIN; }
+    need(h) { if (this.y - h < MARGIN) this.newPage(); }
 
-  // Trả về ArrayBuffer của tệp PDF (mỗi trang A4) được dựng từ nội dung Word hoặc Excel.
+    // Chia runs thành các dòng không vượt quá maxW
+    wrap(runs, size, maxW) {
+      const tokens = [];
+      for (const r of runs) {
+        for (const part of r.text.split(/(\s+)/)) {
+          if (part !== '') tokens.push({ text: part, bold: r.bold });
+        }
+      }
+      const lines = [];
+      let line = [], w = 0;
+      for (const t of tokens) {
+        const font = t.bold ? this.f.bold : this.f.regular;
+        const tw = font.widthOfTextAtSize(t.text, size);
+        if (isSpace(t.text)) {
+          if (line.length) { line.push({ ...t, w: tw }); w += tw; }
+          continue;
+        }
+        if (w + tw > maxW && line.length) {
+          while (line.length && isSpace(line[line.length - 1].text)) w -= line.pop().w;
+          lines.push(line); line = []; w = 0;
+        }
+        line.push({ ...t, w: tw }); w += tw;
+      }
+      while (line.length && isSpace(line[line.length - 1].text)) line.pop();
+      if (line.length) lines.push(line);
+      return lines;
+    }
+
+    // Gộp các từ liền nhau cùng kiểu chữ thành một lệnh vẽ (kèm dấu cách) để chữ copy và tìm kiếm đúng
+    drawLine(line, x, baseY, size) {
+      let cx = x, i = 0;
+      while (i < line.length) {
+        const bold = line[i].bold;
+        let text = '', w = 0, j = i;
+        while (j < line.length && line[j].bold === bold) { text += line[j].text; w += line[j].w; j++; }
+        if (text.trim()) {
+          try { this.page.drawText(text, { x: cx, y: baseY, size, font: bold ? this.f.bold : this.f.regular }); }
+          catch (e) { /* ký tự font không hỗ trợ */ }
+        }
+        cx += w;
+        i = j;
+      }
+    }
+
+    paragraph(runs, { size = 11, bold = false, indent = 0, before = 0, after = 6, prefix = null } = {}) {
+      const lh = size * 1.35;
+      let rr = runs.map(r => ({ text: r.text, bold: bold || r.bold }));
+      if (prefix) rr = [{ text: prefix + ' ', bold: false }, ...rr];
+      const lines = this.wrap(rr, size, this.width - indent);
+      this.y -= before;
+      if (!lines.length) { this.need(lh); this.y -= lh + after; return; }
+      for (const line of lines) {
+        this.need(lh);
+        this.drawLine(line, MARGIN + indent, this.y - size, size);
+        this.y -= lh;
+      }
+      this.y -= after;
+    }
+
+    table(rows, { size = 9.5, header = false } = {}) {
+      if (!rows.length) return;
+      const ncol = Math.max(...rows.map(r => r.length));
+      if (!ncol) return;
+      const lens = Array.from({ length: ncol }, (_, c) =>
+        Math.max(6, ...rows.map(r => (r[c] ? plain(r[c]).length : 0))));
+      const total = lens.reduce((a, b) => a + b, 0);
+      const widths = lens.map(l => this.width * l / total);
+      const pad = 3, lh = size * 1.3;
+
+      rows.forEach((row, ri) => {
+        const cells = Array.from({ length: ncol }, (_, c) => {
+          const runs = (row[c] || []).map(r => ({ text: r.text, bold: (header && ri === 0) || r.bold }));
+          return this.wrap(runs, size, widths[c] - 2 * pad);
+        });
+        const n = Math.max(1, ...cells.map(c => c.length));
+        const h = n * lh + 2 * pad;
+        this.need(h);
+        let x = MARGIN;
+        cells.forEach((lines, c) => {
+          this.page.drawRectangle({
+            x, y: this.y - h, width: widths[c], height: h,
+            borderColor: PDFLib.rgb(0.45, 0.45, 0.45), borderWidth: 0.5
+          });
+          lines.forEach((line, i) =>
+            this.drawLine(line, x + pad, this.y - pad - size - i * lh, size));
+          x += widths[c];
+        });
+        this.y -= h;
+      });
+      this.y -= 8;
+    }
+  }
+
+  // Đổi HTML (từ mammoth) thành danh sách khối: tiêu đề, đoạn, mục danh sách, bảng
+  function htmlToBlocks(html) {
+    const dom = new DOMParser().parseFromString(html, 'text/html');
+    const runsOf = (node, bold = false) => {
+      const out = [];
+      node.childNodes.forEach(n => {
+        if (n.nodeType === 3) out.push({ text: n.textContent, bold });
+        else if (n.nodeType === 1) {
+          if (n.tagName === 'BR') out.push({ text: ' ', bold });
+          else if (n.tagName === 'IMG') out.push({ text: '[hình]', bold });
+          else out.push(...runsOf(n, bold || n.tagName === 'STRONG' || n.tagName === 'B'));
+        }
+      });
+      return out;
+    };
+    const blocks = [];
+    for (const el of dom.body.children) {
+      const tag = el.tagName;
+      if (/^H[1-6]$/.test(tag)) blocks.push({ type: 'h', level: +tag[1], runs: runsOf(el) });
+      else if (tag === 'UL' || tag === 'OL') {
+        [...el.children].forEach((li, i) =>
+          blocks.push({ type: 'li', prefix: tag === 'OL' ? (i + 1) + '.' : '•', runs: runsOf(li) }));
+      } else if (tag === 'TABLE') {
+        const rows = [...el.rows].map(tr => [...tr.cells].map(td => runsOf(td)));
+        blocks.push({ type: 'table', rows, header: !!el.querySelector('th') });
+      } else {
+        blocks.push({ type: 'p', runs: runsOf(el) });
+      }
+    }
+    return blocks;
+  }
+
+  // Đổi từng sheet Excel thành tiêu đề và bảng
+  function sheetsToBlocks(wb) {
+    const blocks = [];
+    for (const name of wb.SheetNames) {
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '', raw: false })
+        .filter(r => r.some(v => String(v).trim() !== ''))
+        .map(r => r.map(v => [{ text: String(v), bold: false }]));
+      blocks.push({ type: 'h', level: 2, runs: [{ text: name, bold: true }] });
+      blocks.push({ type: 'table', rows, header: true });
+    }
+    return blocks;
+  }
+
+  async function buildTextPdf(blocks) {
+    const doc = await PDFLib.PDFDocument.create();
+    doc.registerFontkit(fontkit);
+    const fonts = {
+      regular: await doc.embedFont(await fetchBytes('fonts/DejaVuSans.ttf'), { subset: true }),
+      bold: await doc.embedFont(await fetchBytes('fonts/DejaVuSans-Bold.ttf'), { subset: true })
+    };
+    const w = new TextWriter(doc, fonts);
+    for (const b of blocks) {
+      if (b.type === 'h') {
+        const size = { 1: 17, 2: 14, 3: 12 }[b.level] || 11.5;
+        w.paragraph(b.runs, { size, bold: true, before: 6, after: 6 });
+      } else if (b.type === 'li') {
+        w.paragraph(b.runs, { indent: 16, prefix: b.prefix, after: 3 });
+      } else if (b.type === 'table') {
+        w.table(b.rows, { header: b.header });
+      } else {
+        w.paragraph(b.runs, { after: 6 });
+      }
+    }
+    return doc.save();
+  }
+
+  const fetchBytes = url => fetch(url).then(r => {
+    if (!r.ok) throw new Error('Không tải được ' + url);
+    return r.arrayBuffer();
+  });
+
+  // Trả về PDF (Uint8Array) được dựng từ nội dung Word hoặc Excel.
   async function officeToPdf(f, buf) {
-    const wrap = document.createElement('div');
-    wrap.style.cssText = 'position:absolute;left:-10000px;top:0;width:680px;background:#fff;color:#000;font-family:"Times New Roman",Times,serif;font-size:12pt;line-height:1.4';
     setStatus('Đang đọc tệp Word/Excel…', 0);
+    let blocks;
     if (/\.docx$/i.test(f.name)) {
       await loadScript('lib/mammoth.browser.min.js');
       const r = await mammoth.convertToHtml({ arrayBuffer: buf });
-      wrap.innerHTML = `<style>${DOC_CSS}</style>${r.value}`;
+      blocks = htmlToBlocks(r.value);
     } else {
       await loadScript('lib/xlsx.full.min.js');
-      const wb = XLSX.read(buf, { type: 'array' });
-      wrap.innerHTML = `<style>${SHEET_CSS}</style>` + wb.SheetNames.map(n =>
-        `<section class="sheet"><h3>${esc(n)}</h3>${XLSX.utils.sheet_to_html(wb.Sheets[n])}</section>`).join('');
+      blocks = sheetsToBlocks(XLSX.read(buf, { type: 'array' }));
     }
-    document.body.appendChild(wrap);
-    try {
-      setStatus('Đang chuyển sang PDF…', 0);
-      await loadScript('lib/html2pdf.bundle.min.js');
-      return await html2pdf().set({
-        margin: [15, 15, 15, 15],                       // mm
-        image: { type: 'jpeg', quality: 0.92 },
-        html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-        pagebreak: { mode: ['css', 'legacy'] }
-      }).from(wrap).outputPdf('arraybuffer');
-    } finally {
-      wrap.remove();
-    }
+    setStatus('Đang dựng PDF…', 0);
+    return buildTextPdf(blocks);
   }
 
   // ---------- Nút nén ----------
@@ -414,7 +573,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       const pct = Math.max(0, Math.round((1 - finalBytes.byteLength / work.byteLength) * 100));
       $('sSave').textContent = pct + '%';
 
-      const note = ' Lưu ý: bản PDF từ Word/Excel được tạo dạng ảnh nên chữ không chọn được, và bố cục phức tạp có thể khác bản gốc.';
+      const note = ' Lưu ý: hình ảnh trong Word được thay bằng [hình], và bố cục phức tạp có thể khác bản gốc.';
       $('resultMsg').textContent = smaller
         ? (isOffice ? 'Đã chuyển sang PDF và nén thành công.' + note : 'Nén thành công. Bạn có thể tải tệp về.')
         : (isOffice ? 'Đã chuyển sang PDF. Bản PDF không nhỏ hơn nên giữ nguyên.' + note
