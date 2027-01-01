@@ -76,7 +76,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     <h2>1. Chọn tệp</h2>
     <label class="drop" id="drop" for="file">
       <strong>Kéo thả tệp PDF, Word hoặc Excel vào đây</strong>
-      <small>Hỗ trợ .pdf, .docx, .xlsx, .xls · tệp .doc cũ cần lưu lại thành .docx</small>
+      <small>Tải lên là tự động chuyển sang PDF và nén · hỗ trợ .pdf, .docx, .xlsx, .xls (.doc cũ cần lưu lại thành .docx)</small>
     </label>
     <input type="file" id="file" accept="application/pdf,.pdf,.docx,.xlsx,.xls">
     <div class="fileinfo hidden" id="fileInfo">
@@ -217,7 +217,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     }
     file = f;
     isOffice = isDocOrSheet;
-    btn.textContent = isOffice ? 'Chuyển sang PDF và nén' : 'Nén tệp';
+    btn.textContent = 'Nén lại với mức đã chọn';
     $('fileName').textContent = f.name;
     $('fileSize').textContent = fmt(f.size);
     $('fileInfo').classList.remove('hidden');
@@ -225,6 +225,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     $('result').classList.add('hidden');
     setStatus('');
     $('progressWrap').classList.add('hidden');
+    runPipeline();
   }
 
   fileInput.addEventListener('change', e => setFile(e.target.files[0]));
@@ -537,7 +538,8 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   }
 
   // ---------- Nút nén ----------
-  btn.addEventListener('click', async () => {
+  // Chạy tự động sau khi chọn tệp: chuyển sang PDF (nếu cần) rồi nén theo mức đang chọn.
+  async function runPipeline() {
     if (!file) return;
     clearErr();
     if (!window.pdfjsLib || !window.PDFLib) {
@@ -591,7 +593,8 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     } finally {
       btn.disabled = false;
     }
-  });
+  }
+  btn.addEventListener("click", runPipeline);
 })();
 </script>
 </body>
