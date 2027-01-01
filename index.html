@@ -62,6 +62,9 @@ input[type=range]{width:100%;accent-color:var(--primary)}
 .crop-stage svg{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
 #cropPoly{fill:rgba(37,99,235,.15);stroke:#2563eb;stroke-width:2;vector-effect:non-scaling-stroke}
 .handle{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;background:rgba(37,99,235,.9);border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);cursor:grab;touch-action:none}
+.fontrow{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-top:14px;font-size:.92rem}
+.linkbtn{color:var(--primary);cursor:pointer;text-decoration:underline}
+#fontReset{width:auto;padding:5px 10px;font-size:.85rem;background:#64748b}
 .note{font-size:.85rem;color:#854d0e;background:#fffbeb;border:1px solid #fde68a;padding:10px 12px;border-radius:8px;margin-top:14px}
 button{font:inherit;border:0;border-radius:10px;padding:13px 18px;background:var(--primary);color:#fff;font-weight:600;cursor:pointer;width:100%;transition:.15s}
 button:hover:not(:disabled){background:var(--primary-d)}
@@ -107,6 +110,11 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     <div class="fileinfo hidden" id="fileInfo">
       <div id="fileName"></div>
       <span id="fileSize"></span>
+    </div>
+    <div class="fontrow">
+      <span>Font khi chuyển Word/Excel: <b id="fontName">Tinos (tương thích Times New Roman)</b></span>
+      <label class="linkbtn">Chọn font Times New Roman trên máy<input type="file" id="fontFile" accept=".ttf,.otf" multiple hidden></label>
+      <button id="fontReset" type="button">Dùng mặc định</button>
     </div>
   </section>
 
@@ -398,6 +406,31 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     return out.save({ useObjectStreams: true });
   }
 
+  // ---------- Font cho Word/Excel ----------
+  // Mặc định dùng Tinos (metric giống Times New Roman). Người dùng có thể chọn file
+  // Times New Roman trên máy (times.ttf, timesbd.ttf, timesi.ttf, timesbi.ttf). File không được tải lên đâu cả.
+  let customFonts = null;
+  $('fontFile').addEventListener('change', async e => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    if (!files.length) return;
+    const out = {};
+    for (const f of files) {
+      const n = f.name.toLowerCase().replace(/\.(ttf|otf)$/, '');
+      const key = /bi$|bolditalic/.test(n) ? 'boldItalic'
+        : /bd$|bold/.test(n) ? 'bold'
+        : /i$|italic/.test(n) ? 'italic' : 'regular';
+      out[key] = await f.arrayBuffer();
+    }
+    if (!out.regular) { showErr('Cần có file font thường, ví dụ times.ttf.'); return; }
+    customFonts = out;
+    $('fontName').textContent = 'Font tự chọn: ' + files.map(f => f.name).join(', ');
+  });
+  $('fontReset').addEventListener('click', () => {
+    customFonts = null;
+    $('fontName').textContent = 'Tinos (tương thích Times New Roman)';
+  });
+
   // ---------- Chuyển Word / Excel sang PDF (dựng từ chữ thật, giữ chữ chọn được) ----------
   const libs = {};
   function loadScript(src) {
@@ -587,13 +620,19 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   async function buildTextPdf(blocks) {
     const doc = await PDFLib.PDFDocument.create();
     doc.registerFontkit(fontkit);
-    // Font Tinos: cùng độ rộng với Times New Roman, có đủ dấu tiếng Việt
-    const embed = async path => doc.embedFont(await fetchBytes(path), { subset: true });
+    // Font mặc định Tinos (cùng độ rộng với Times New Roman) hoặc font Times New Roman do người dùng chọn
+    const src = customFonts || {
+      regular: await fetchBytes('fonts/Tinos-Regular.ttf'),
+      bold: await fetchBytes('fonts/Tinos-Bold.ttf'),
+      italic: await fetchBytes('fonts/Tinos-Italic.ttf'),
+      boldItalic: await fetchBytes('fonts/Tinos-BoldItalic.ttf')
+    };
+    const embed = bytes => doc.embedFont(bytes, { subset: true });
     const fonts = {
-      regular: await embed('fonts/Tinos-Regular.ttf'),
-      bold: await embed('fonts/Tinos-Bold.ttf'),
-      italic: await embed('fonts/Tinos-Italic.ttf'),
-      boldItalic: await embed('fonts/Tinos-BoldItalic.ttf')
+      regular: await embed(src.regular),
+      bold: await embed(src.bold || src.regular),
+      italic: await embed(src.italic || src.regular),
+      boldItalic: await embed(src.boldItalic || src.bold || src.regular)
     };
     const w = new TextWriter(doc, fonts);
     for (const b of blocks) {

@@ -30,10 +30,12 @@
 - [fontkit](https://github.com/foliojs/fontkit), MIT (`lib/fontkit.umd.min.js`)
 - [mammoth.js](https://github.com/mwilliamson/mammoth.js), BSD (`lib/mammoth.browser.min.js`)
 - [SheetJS xlsx](https://sheetjs.com/), Apache 2.0 (`lib/xlsx.full.min.js`)
-- Font [Tinos](https://fonts.google.com/specimen/Tinos) (`fonts/`), SIL Open Font License, xem `fonts/LICENSE-Tinos.txt`
+- Font [Tinos] (mặc định, metric giống Times New Roman)(https://fonts.google.com/specimen/Tinos) (`fonts/`), SIL Open Font License, xem `fonts/LICENSE-Tinos.txt`
 - Font [DejaVu Sans](https://dejavu-fonts.github.io/) (`fonts/DejaVuSans.ttf`), dùng cho lớp chữ ẩn khi nén, giấy phép xem `fonts/LICENSE-DejaVu.txt`
 
 Chi tiết giấy phép các file trong `lib/` xem `lib/LICENSES.txt`.
+
+Có thể chọn font Times New Roman (`times.ttf`, `timesbd.ttf`, `timesi.ttf`, `timesbi.ttf`) có sẵn trên máy của bạn để dùng khi chuyển Word/Excel. File này chỉ được đọc trong trình duyệt, không tải lên đâu cả.
 
 ## Chạy thử
 
