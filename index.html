@@ -127,7 +127,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       <strong>Kéo thả tệp PDF, Word hoặc Excel vào đây</strong>
       <small>Tải lên là tự động chuyển sang PDF và nén · hỗ trợ .pdf, .docx, .xlsx, .xls (.doc cũ cần lưu lại thành .docx)</small>
     </label>
-    <input type="file" id="file" accept="application/pdf,.pdf,.docx,.xlsx,.xls">
+    <input type="file" id="file" accept="application/pdf,.pdf,.docx,.xlsx,.xls,image/*">
     <div class="fileinfo hidden" id="fileInfo">
       <div id="fileName"></div>
       <span id="fileSize"></span>
@@ -153,6 +153,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       <label class="keep"><input type="checkbox" id="autoCrop" checked><span>Tự nhận diện và cắt đúng khổ giấy</span></label>
       <label class="keep" title="Bật cho tài liệu giấy. Tắt khi chụp vật thể (tấm xốp, bảng, sản phẩm) để giữ nguyên màu và bề mặt."><input type="checkbox" id="enhance" checked><span>Làm trắng nền, rõ chữ (tài liệu giấy)</span></label>
       <label class="keep"><input type="checkbox" id="scanCompress"><span>Nén PDF sau khi tạo (theo mức ở mục 2)</span></label>
+      <label class="keep" title="Mỗi trang thành một tệp PDF, gói trong một tệp ZIP. Không nén khi chọn tùy chọn này."><input type="checkbox" id="scanSplit"><span>Xuất mỗi trang thành PDF riêng (ZIP)</span></label>
       <button id="scanClear" class="hidden" style="background:#64748b">Xóa hết</button>
       <button id="scanBtn" disabled>Tạo PDF</button>
     </div>
@@ -265,7 +266,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   </div>
 </div>
 
-<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v11, cảnh báo mờ, kéo sắp trang, cài app)</footer>
+<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v11, cảnh báo mờ, kéo sắp trang, cài app, ảnh vào danh sách, xuất ZIP từng trang)</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
@@ -290,9 +291,9 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   let file = null, downloadUrl = null, downloadBlob = null, downloadName = '', isOffice = false;
 
   // Gắn tệp kết quả vào nút tải về
-  function setDownload(bytes, name) {
+  function setDownload(bytes, name, type = 'application/pdf') {
     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
-    downloadBlob = new Blob([bytes], { type: 'application/pdf' });
+    downloadBlob = new Blob([bytes], { type });
     downloadName = name;
     downloadUrl = URL.createObjectURL(downloadBlob);
     $('dl').href = downloadUrl;
@@ -329,6 +330,11 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   function setFile(f) {
     clearErr();
     if (!f) return;
+    if (f.type.startsWith('image/')) {          // ảnh đi vào danh sách trang ở mục Camera/ảnh
+      addImages([f]);
+      $('scanList').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
     const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
     const isDocOrSheet = /\.(docx|xlsx|xls)$/i.test(f.name);
     if (!isPdf && !isDocOrSheet) {
@@ -1326,9 +1332,13 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     $('scanBtn').textContent = $('scanCompress').checked ? 'Tạo và nén PDF' : 'Tạo PDF';
   }
 
-  $('camInput').addEventListener('change', async e => {
+  $('camInput').addEventListener('change', e => {
     const files = [...e.target.files];
     e.target.value = '';                       // cho phép chọn lại cùng ảnh
+    addImages(files);
+  });
+
+  async function addImages(files) {
     for (const f of files) {
       try {
         setStatus('Đang xử lý ảnh…', 0);
@@ -1353,7 +1363,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       }
     }
     setStatus('');
-  });
+  }
 
   // ---------- Camera trực tiếp: khung bám mép giấy, kéo chỉnh trước khi chụp ----------
   const camModal = $('camModal'), camVideo = $('camVideo'), camCanvas = $('camCanvas');
@@ -1687,12 +1697,44 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     return doc.save();
   }
 
-  function showDirectResult(bytes, name) {
-    setDownload(bytes, name);
+  // Ghi tệp ZIP không nén (store) với CRC-32; đủ cho các PDF đã nén sẵn
+  function makeZip(entries) {
+    const te = new TextEncoder(), crcT = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; crcT[n] = c >>> 0; }
+    const crc = d => { let c = 0xFFFFFFFF; for (let i = 0; i < d.length; i++) c = crcT[(c ^ d[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+    const dosDate = ((2027 - 1980) << 9) | (1 << 5) | 1, parts = [], central = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nb = te.encode(e.name), c = crc(e.data), h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true);
+      h.setUint16(8, 0, true); h.setUint16(10, 0, true); h.setUint16(12, dosDate, true);
+      h.setUint32(14, c, true); h.setUint32(18, e.data.length, true); h.setUint32(22, e.data.length, true);
+      h.setUint16(26, nb.length, true); h.setUint16(28, 0, true);
+      parts.push(new Uint8Array(h.buffer), nb, e.data);
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+      ch.setUint16(10, 0, true); ch.setUint16(12, 0, true); ch.setUint16(14, dosDate, true);
+      ch.setUint32(16, c, true); ch.setUint32(20, e.data.length, true); ch.setUint32(24, e.data.length, true);
+      ch.setUint16(28, nb.length, true); ch.setUint32(42, offset, true);
+      central.push(new Uint8Array(ch.buffer), nb);
+      offset += 30 + nb.length + e.data.length;
+    }
+    const cdSize = central.reduce((a, x) => a + x.length, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, entries.length, true); end.setUint16(10, entries.length, true);
+    end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+    const all = [...parts, ...central, new Uint8Array(end.buffer)];
+    const out = new Uint8Array(all.reduce((a, x) => a + x.length, 0));
+    let pos = 0; for (const x of all) { out.set(x, pos); pos += x.length; }
+    return out;
+  }
+
+  function showDirectResult(bytes, name, type, msg) {
+    setDownload(bytes, name, type);
     $('sOrig').textContent = fmt(bytes.byteLength);
     $('sNew').textContent = fmt(bytes.byteLength);
     $('sSave').textContent = '0%';
-    $('resultMsg').textContent = 'Đã tạo PDF từ ' + scanPages.length + ' trang. Bạn có thể tải tệp về.';
+    $('resultMsg').textContent = msg || ('Đã tạo PDF từ ' + scanPages.length + ' trang. Bạn có thể tải tệp về.');
     $('result').classList.remove('hidden');
     setStatus('Hoàn tất.', 1);
   }
@@ -1703,9 +1745,22 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     $('scanBtn').disabled = true;
     $('result').classList.add('hidden');
     try {
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+      if ($('scanSplit').checked) {
+        const entries = [];
+        for (let i = 0; i < scanPages.length; i++) {
+          setStatus('Đang tạo PDF trang ' + (i + 1) + '/' + scanPages.length + '…', (i + 1) / scanPages.length);
+          const data = await imagesToPdf([scanPages[i]]);
+          entries.push({ name: 'trang-' + String(i + 1).padStart(2, '0') + '.pdf', data });
+        }
+        const zip = makeZip(entries);
+        showDirectResult(zip, 'cac-trang-' + stamp + '.zip', 'application/zip',
+          'Đã tạo ' + entries.length + ' tệp PDF riêng, gói trong một tệp ZIP. Giải nén để dùng từng trang.');
+        setStatus('Hoàn tất.', 1);
+        return;
+      }
       setStatus('Đang tạo PDF từ ' + scanPages.length + ' trang…', 0);
       const bytes = await imagesToPdf(scanPages);
-      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
       const name = 'bai-kiem-tra-' + stamp + '.pdf';
       if ($('scanCompress').checked) {
         // Đưa PDF vừa tạo vào luồng nén chung, dùng mức đang chọn ở mục 2
