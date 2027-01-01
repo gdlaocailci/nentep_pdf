@@ -458,8 +458,16 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     newPage() { this.page = this.doc.addPage([PAGE_W, PAGE_H]); this.y = PAGE_H - MARGIN; }
     need(h) { if (this.y - h < MARGIN) this.newPage(); }
 
-    font(bold, italic) {
+    font(bold, italic, fb) {
+      if (fb && this.f.fallback) return this.f.fallback;     // ký hiệu font chính không có
       return bold ? (italic ? this.f.boldItalic : this.f.bold) : (italic ? this.f.italic : this.f.regular);
+    }
+
+    // Kiểm tra ký tự nào font chính không có glyph
+    needsFb(part) {
+      if (!this.f.cover || !this.f.fallback || isSpace(part)) return false;
+      for (const ch of part) if (!this.f.cover.hasGlyphForCodePoint(ch.codePointAt(0))) return true;
+      return false;
     }
 
     // Chia runs thành các dòng không vượt quá maxW
@@ -468,7 +476,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       for (const r of runs) {
         if (r.br) { tokens.push({ br: true }); continue; }
         for (const part of r.text.split(/(\s+)/)) {
-          if (part !== '') tokens.push({ text: part, bold: r.bold, italic: r.italic });
+          if (part !== '') tokens.push({ text: part, bold: r.bold, italic: r.italic, fb: this.needsFb(part) });
         }
       }
       const lines = [];
@@ -480,7 +488,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
           line = []; w = 0;
           continue;
         }
-        const font = this.font(t.bold, t.italic);
+        const font = this.font(t.bold, t.italic, t.fb);
         const tw = font.widthOfTextAtSize(t.text, size);
         if (isSpace(t.text)) {
           if (line.length) { line.push({ ...t, w: tw }); w += tw; }
@@ -501,13 +509,13 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     drawLine(line, x, baseY, size) {
       let cx = x, i = 0;
       while (i < line.length) {
-        const bold = !!line[i].bold, italic = !!line[i].italic;
+        const bold = !!line[i].bold, italic = !!line[i].italic, fb = !!line[i].fb;
         let text = '', w = 0, j = i;
-        while (j < line.length && !!line[j].bold === bold && !!line[j].italic === italic) {
+        while (j < line.length && !!line[j].bold === bold && !!line[j].italic === italic && !!line[j].fb === fb) {
           text += line[j].text; w += line[j].w; j++;
         }
         if (text.trim()) {
-          try { this.page.drawText(text, { x: cx, y: baseY, size, font: this.font(bold, italic) }); }
+          try { this.page.drawText(text, { x: cx, y: baseY, size, font: this.font(bold, italic, fb) }); }
           catch (e) { /* ký tự font không hỗ trợ */ }
         }
         cx += w;
@@ -530,33 +538,66 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       this.y -= after;
     }
 
+    // rows: mảng hàng, mỗi ô là { runs, span } (span = số cột gộp)
     table(rows, { size = 9.5, header = false } = {}) {
       if (!rows.length) return;
-      const ncol = Math.max(...rows.map(r => r.length));
+      const ncol = Math.max(...rows.map(r => r.reduce((t, c) => t + (c.span || 1), 0)));
       if (!ncol) return;
-      const lens = Array.from({ length: ncol }, (_, c) =>
-        Math.max(6, ...rows.map(r => (r[c] ? plain(r[c]).length : 0))));
-      const total = lens.reduce((a, b) => a + b, 0);
-      const widths = lens.map(l => this.width * l / total);
-      const pad = 3, lh = size * 1.3;
+      const pad = 4, lh = size * 1.3;
+
+      // Độ rộng tối thiểu (từ dài nhất trong ô) và mong muốn (cả dòng) của từng cột
+      const minW = Array(ncol).fill(0), prefW = Array(ncol).fill(0);
+      rows.forEach(row => {
+        let col = 0;
+        row.forEach(cell => {
+          const span = cell.span || 1;
+          if (span === 1) {
+            const text = plain(cell.runs);
+            const words = text.split(/\s+/).filter(Boolean);
+            const longest = Math.max(0, ...words.map(wd => this.f.regular.widthOfTextAtSize(wd, size) * 1.08));
+            const full = this.f.regular.widthOfTextAtSize(text, size) * 1.08;
+            minW[col] = Math.max(minW[col], longest + 2 * pad);
+            prefW[col] = Math.max(prefW[col], full + 2 * pad);
+          }
+          col += span;
+        });
+      });
+      for (let c = 0; c < ncol; c++) {
+        if (!minW[c]) minW[c] = 24;
+        if (!prefW[c]) prefW[c] = minW[c];
+      }
+      const sumMin = minW.reduce((t, v) => t + v, 0);
+      let widths;
+      if (sumMin >= this.width) {
+        widths = minW.map(v => v * this.width / sumMin);
+      } else {
+        const extra = this.width - sumMin;
+        const demand = prefW.map((p, c) => Math.max(0, p - minW[c]));
+        const sumD = demand.reduce((t, v) => t + v, 0);
+        widths = minW.map((v, c) => v + (sumD > 0 ? extra * demand[c] / sumD : extra / ncol));
+      }
+      const xs = [MARGIN];
+      widths.forEach((w, i) => xs.push(xs[i] + w));
 
       rows.forEach((row, ri) => {
-        const cells = Array.from({ length: ncol }, (_, c) => {
-          const runs = (row[c] || []).map(r => r.br ? r : { text: r.text, bold: (header && ri === 0) || r.bold, italic: r.italic });
-          return this.wrap(runs, size, widths[c] - 2 * pad);
+        let col = 0;
+        const placed = row.map(cell => {
+          const span = cell.span || 1;
+          const x = xs[col], w = xs[Math.min(col + span, ncol)] - x;
+          col += span;
+          const runs = cell.runs.map(r => r.br ? r : { text: r.text, bold: (header && ri === 0) || r.bold, italic: r.italic });
+          return { x, w, lines: this.wrap(runs, size, w - 2 * pad) };
         });
-        const n = Math.max(1, ...cells.map(c => c.length));
+        const n = Math.max(1, ...placed.map(p => p.lines.length));
         const h = n * lh + 2 * pad;
         this.need(h);
-        let x = MARGIN;
-        cells.forEach((lines, c) => {
+        placed.forEach(p => {
           this.page.drawRectangle({
-            x, y: this.y - h, width: widths[c], height: h,
+            x: p.x, y: this.y - h, width: p.w, height: h,
             borderColor: PDFLib.rgb(0.45, 0.45, 0.45), borderWidth: 0.5
           });
-          lines.forEach((line, i) =>
-            this.drawLine(line, x + pad, this.y - pad - size - i * lh, size));
-          x += widths[c];
+          p.lines.forEach((line, i) =>
+            this.drawLine(line, p.x + pad, this.y - pad - size - i * lh, size));
         });
         this.y -= h;
       });
@@ -595,7 +636,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
         [...el.children].forEach((li, i) =>
           blocks.push({ type: 'li', prefix: tag === 'OL' ? (i + 1) + '.' : '•', runs: runsOf(li) }));
       } else if (tag === 'TABLE') {
-        const rows = [...el.rows].map(tr => [...tr.cells].map(td => runsOf(td)));
+        const rows = [...el.rows].map(tr => [...tr.cells].map(td => ({ runs: runsOf(td), span: td.colSpan || 1 })));
         blocks.push({ type: 'table', rows, header: !!el.querySelector('th') });
       } else {
         blocks.push({ type: 'p', runs: runsOf(el) });
@@ -610,7 +651,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     for (const name of wb.SheetNames) {
       const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '', raw: false })
         .filter(r => r.some(v => String(v).trim() !== ''))
-        .map(r => r.map(v => [{ text: String(v), bold: false }]));
+        .map(r => r.map(v => ({ runs: [{ text: String(v), bold: false }], span: 1 })));
       blocks.push({ type: 'h', level: 2, runs: [{ text: name, bold: true }] });
       blocks.push({ type: 'table', rows, header: true });
     }
@@ -635,6 +676,11 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       italic: await embed(src.italic || src.regular),
       boldItalic: await embed(src.boldItalic || src.bold || src.regular)
     };
+    // Ký hiệu đặc biệt (ô vuông, checkbox...) không có trong font chính: dùng DejaVu Sans dự phòng
+    const cover = fontkit.create(new Uint8Array(src.regular));
+    const needFallback = [...JSON.stringify(blocks)].some(ch => !cover.hasGlyphForCodePoint(ch.codePointAt(0)));
+    if (needFallback) fonts.fallback = await embed(await fetchBytes('fonts/DejaVuSans.ttf'));
+    fonts.cover = cover;
     const w = new TextWriter(doc, fonts);
     for (const b of blocks) {
       if (b.type === 'h') {
