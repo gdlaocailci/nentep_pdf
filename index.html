@@ -235,7 +235,17 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   // Để trống qr thì khung ủng hộ sẽ ẩn.
   const SUPPORT = { qr: 'support-qr.jpg', info: 'Quét mã QR để ủng hộ tự nguyện' };
 
-  let file = null, downloadUrl = null, isOffice = false;
+  let file = null, downloadUrl = null, downloadBlob = null, downloadName = '', isOffice = false;
+
+  // Gắn tệp kết quả vào nút tải về
+  function setDownload(bytes, name) {
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    downloadBlob = new Blob([bytes], { type: 'application/pdf' });
+    downloadName = name;
+    downloadUrl = URL.createObjectURL(downloadBlob);
+    $('dl').href = downloadUrl;
+    $('dl').download = name;
+  }
 
   if (SUPPORT.qr) {
     $('supportQr').src = SUPPORT.qr;
@@ -598,6 +608,36 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   }
 
   // ---------- Nút nén ----------
+  // ---------- Tải tệp về (hỗ trợ điện thoại) ----------
+  $('dl').addEventListener('click', async e => {
+    if (!downloadBlob) return;
+    e.preventDefault();
+    const pdf = new File([downloadBlob], downloadName, { type: 'application/pdf' });
+    // 1. Điện thoại hiện đại: mở bảng chia sẻ của hệ thống (Lưu vào Tệp, Drive, Zalo...)
+    if (navigator.canShare && navigator.canShare({ files: [pdf] })) {
+      try {
+        await navigator.share({ files: [pdf], title: downloadName });
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;   // người dùng tự hủy
+      }
+    }
+    // 2. Máy tính và Android: tải trực tiếp
+    const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    if (!isIOS) {
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = downloadName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    // 3. iPhone không hỗ trợ chia sẻ tệp: mở PDF ở tab mới, dùng nút chia sẻ của Safari để lưu
+    const w = window.open(downloadUrl, '_blank');
+    if (!w) showErr('Trình duyệt chặn cửa sổ mới. Hãy cho phép cửa sổ bật lên rồi thử lại.');
+  });
+
   // ---------- Chụp nhiều trang thành một PDF ----------
   let scanPages = [];                         // [{ blob: JPEG, url: ảnh xem trước }]
 
@@ -984,11 +1024,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   }
 
   function showDirectResult(bytes, name) {
-    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
-    downloadUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-    const dl = $('dl');
-    dl.href = downloadUrl;
-    dl.download = name;
+    setDownload(bytes, name);
     $('sOrig').textContent = fmt(bytes.byteLength);
     $('sNew').textContent = fmt(bytes.byteLength);
     $('sSave').textContent = '0%';
@@ -1055,12 +1091,8 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       const smaller = bytes.byteLength < work.byteLength;
       const finalBytes = smaller ? bytes : new Uint8Array(work);
 
-      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
-      downloadUrl = URL.createObjectURL(new Blob([finalBytes], { type: 'application/pdf' }));
-      const dl = $('dl');
-      dl.href = downloadUrl;
       const stem = file.name.replace(/\.(pdf|docx|xlsx|xls)$/i, '');
-      dl.download = stem + (smaller ? '_nen.pdf' : '.pdf');
+      setDownload(finalBytes, stem + (smaller ? '_nen.pdf' : '.pdf'));
 
       $('sOrig').textContent = fmt(work.byteLength);
       $('sNew').textContent = fmt(finalBytes.byteLength);
