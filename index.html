@@ -279,7 +279,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   </div>
 </div>
 
-<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v11, cảnh báo mờ, kéo sắp trang, cài app, ảnh vào danh sách, xuất ZIP, OCR)</footer>
+<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v12, OCR 300 dpi)</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
@@ -451,10 +451,20 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
         const tc = await page.getTextContent();
         const hasText = tc.items.some(it => it.str && it.str.trim());
         if (worker && !hasText) {
-          // Trang chỉ là ảnh: nhận dạng chữ rồi đặt lớp chữ ẩn đúng vị trí
-          const r = await worker.recognize(canvas);
+          // Trang chỉ là ảnh: nhận dạng ở tối thiểu 300 dpi để chữ đúng hơn.
+          // Ảnh trong PDF vẫn giữ mức nén đã chọn; ảnh 300 dpi chỉ dùng cho OCR rồi bỏ.
+          const ocrScale = Math.max(scale, 300 / 72);
+          const oc = document.createElement('canvas');
+          oc.width = Math.floor(base.width * ocrScale);
+          oc.height = Math.floor(base.height * ocrScale);
+          const octx = oc.getContext('2d', { alpha: false });
+          octx.fillStyle = '#fff';
+          octx.fillRect(0, 0, oc.width, oc.height);
+          await page.render({ canvasContext: octx, viewport: page.getViewport({ scale: ocrScale }) }).promise;
+          const r = await worker.recognize(oc);
           drawOcrWords(p, r.data.words || [],
-            { x: 0, y: 0, w: base.width, h: base.height, cw: canvas.width, ch: canvas.height }, font);
+            { x: 0, y: 0, w: base.width, h: base.height, cw: oc.width, ch: oc.height }, font);
+          oc.width = oc.height = 0;
         }
         for (const item of (keepText && hasText ? tc.items : [])) {
           if (!item.str || !item.str.trim()) continue;
@@ -1720,7 +1730,9 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   // Chỉ tải thư viện và gói tiếng Việt khi người dùng bật OCR
   async function createOcrWorker() {
     if (!window.Tesseract) await loadScript(OCR_LIB);
-    return Tesseract.createWorker('vie', 1, { langPath: OCR_LANG, logger: () => {} });
+    const w = await Tesseract.createWorker('vie', 1, { langPath: OCR_LANG, logger: () => {} });
+    await w.setParameters({ preserve_interword_spaces: '1' });
+    return w;
   }
 
   // rect: vị trí ảnh trên trang (pt) và kích thước ảnh nhận dạng (px)
