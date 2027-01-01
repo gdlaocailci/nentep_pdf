@@ -251,7 +251,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   </div>
 </div>
 
-<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v4, chụp liên tục)</footer>
+<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v5, chạm để lấy nét)</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
@@ -1332,6 +1332,10 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
 
   function drawOverlay() {
     const w = camCanvas.width, h = camCanvas.height, lw = Math.max(2, w / 240), rad = Math.max(7, w / 45);
+    if (focusMark && Date.now() - focusMark.t < 700) {            // vòng tròn đánh dấu điểm lấy nét
+      cctx.beginPath(); cctx.arc(focusMark.x * w, focusMark.y * h, w / 14, 0, Math.PI * 2);
+      cctx.lineWidth = lw; cctx.strokeStyle = '#fde047'; cctx.stroke();
+    }
     const q = camQuad || insetQuad();
     const color = camState === 'none' ? '#f59e0b' : '#22c55e';   // vàng: khung gợi ý, xanh: khung thật
     cctx.save();
@@ -1395,12 +1399,29 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   }
   setInterval(() => { if (camStream) setHint(); }, 500);
 
+  // Chạm gần một góc (trong bán kính 12% khung hình) thì kéo góc đó; chạm chỗ khác là lấy nét tại điểm đó
+  const HIT = 0.12;
+  let focusMark = null, focusTimer = 0;
+
+  async function focusAt(p) {
+    focusMark = { x: p.x, y: p.y, t: Date.now() };
+    const track = camStream && camStream.getVideoTracks()[0];
+    if (!track) return;
+    try {
+      await track.applyConstraints({ advanced: [{ focusMode: 'single-shot', pointsOfInterest: [{ x: p.x, y: p.y }] }] });
+      clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}), 1500);
+    } catch (err) { /* máy không hỗ trợ lấy nét theo điểm: bỏ qua */ }
+  }
+
   camCanvas.addEventListener('pointerdown', e => {
     if (!camStream) return;
-    if (!camQuad) camQuad = insetQuad();
     const p = camPoint(e);
+    const q = camQuad || insetQuad();
     let best = 0, bd = Infinity;
-    camQuad.forEach((c, i) => { const d = Math.hypot(c.x - p.x, c.y - p.y); if (d < bd) { bd = d; best = i; } });
+    q.forEach((c, i) => { const d = Math.hypot(c.x - p.x, c.y - p.y); if (d < bd) { bd = d; best = i; } });
+    if (bd > HIT) { focusAt(p); return; }          // chạm giữa khung: chỉ lấy nét, không đổi khung
+    if (!camQuad) camQuad = insetQuad();
     camActive = best; camState = 'manual';
     camCanvas.setPointerCapture(e.pointerId);
     camQuad[best] = p;
