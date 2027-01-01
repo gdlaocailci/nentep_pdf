@@ -51,6 +51,10 @@ input[type=range]{width:100%;accent-color:var(--primary)}
 .tools button{width:auto;padding:4px 8px;font-size:.85rem;background:#475569}
 .tools button:hover:not(:disabled){background:#334155}
 #camInput{display:none}
+.cam-stage{position:relative;text-align:center;background:#000;border-radius:8px;overflow:hidden}
+#camCanvas{display:block;width:auto;max-width:100%;max-height:60vh;margin:0 auto;touch-action:none}
+#camVideo{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none}
+.cam-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .modal{position:fixed;inset:0;background:rgba(15,23,42,.6);display:flex;align-items:center;justify-content:center;padding:12px;z-index:50}
 .modal.hidden{display:none !important}
 .modal-box{background:#fff;border-radius:14px;padding:18px;width:100%;max-width:680px;max-height:95vh;overflow:auto}
@@ -120,9 +124,12 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
 
   <section class="card">
     <h2>Hoặc chụp tài liệu bằng camera</h2>
-    <label class="btn2" for="camInput">📷 Chụp hoặc thêm trang</label>
-    <input type="file" id="camInput" accept="image/*" capture="environment" multiple>
-    <p class="note" style="margin:0 0 4px">Chụp từng trang rồi bấm "Chụp hoặc thêm trang" để thêm tiếp. Có thể sắp xếp lại hoặc xóa trang trước khi tạo PDF.</p>
+    <div class="cam-actions">
+      <button id="camOpen">📷 Mở camera để chụp</button>
+      <label class="btn2" for="camInput">🖼 Chọn ảnh có sẵn</label>
+    </div>
+    <input type="file" id="camInput" accept="image/*" multiple>
+    <p class="note" style="margin:8px 0 4px">Khung xanh tự bám theo mép giấy. Kéo 4 chấm để chỉnh trước khi bấm chụp. Có thể sắp xếp lại hoặc xóa trang trước khi tạo PDF.</p>
     <div class="scan-list" id="scanList"></div>
     <div class="scanbar">
       <span id="scanCount" style="color:var(--muted)"></span>
@@ -200,6 +207,24 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     <p id="supportInfo" style="text-align:center;margin:12px 0 0;font-size:.95rem"></p>
   </section>
 </main>
+
+<div class="modal hidden" id="camModal">
+  <div class="modal-box">
+    <h2>Chụp trang</h2>
+    <div class="cam-stage">
+      <video id="camVideo" playsinline muted></video>
+      <canvas id="camCanvas"></canvas>
+    </div>
+    <p class="note" id="camHint" style="margin:10px 0"></p>
+    <div class="modal-actions">
+      <span id="camCount" style="color:var(--muted);margin-right:auto"></span>
+      <label class="keep"><input type="checkbox" id="camAuto" checked><span>Tự nhận diện</span></label>
+      <button id="camRedetect" style="background:#475569">Nhận diện lại</button>
+      <button id="camDone" style="background:#64748b">Xong</button>
+      <button id="camShot">📸 Chụp</button>
+    </div>
+  </div>
+</div>
 
 <div class="modal hidden" id="cropModal">
   <div class="modal-box">
@@ -912,7 +937,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
     let w = Math.round(Math.max(d(tl, tr), d(bl, br)));
     let h = Math.round(Math.max(d(tl, bl), d(tr, br)));
-    const s = Math.min(1, 2000 / Math.max(w, h));
+    const s = Math.min(1, 1700 / Math.max(w, h));
     w = Math.max(1, Math.round(w * s));
     h = Math.max(1, Math.round(h * s));
 
@@ -924,10 +949,11 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     const octx = out.getContext('2d');
     const img = octx.createImageData(w, h), o = img.data;
     for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const den = H[6] * x + H[7] * y + 1;
-        const ix = Math.round((H[0] * x + H[1] * y + H[2]) / den);
-        const iy = Math.round((H[3] * x + H[4] * y + H[5]) / den);
+      // Cộng dồn theo từng điểm ảnh trong dòng (nhanh hơn tính lại công thức)
+      let nx = H[1] * y + H[2], ny = H[4] * y + H[5], dn = H[7] * y + 1;
+      for (let x = 0; x < w; x++, nx += H[0], ny += H[3], dn += H[6]) {
+        const ix = Math.round(nx / dn);
+        const iy = Math.round(ny / dn);
         const oi = (y * w + x) * 4;
         if (ix >= 0 && iy >= 0 && ix < SW && iy < SH) {
           const si = (iy * SW + ix) * 4;
@@ -1115,6 +1141,145 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       }
     }
     setStatus('');
+  });
+
+  // ---------- Camera trực tiếp: khung xanh bám mép giấy, kéo chỉnh trước khi chụp ----------
+  const camModal = $('camModal'), camVideo = $('camVideo'), camCanvas = $('camCanvas');
+  const cctx = camCanvas.getContext('2d');
+  const SMALL = 240;                                  // cạnh ngắn nhất để nhận diện nhanh
+  const sCanvas = document.createElement('canvas');
+  const sctx = sCanvas.getContext('2d', { willReadFrequently: true });
+  let camStream = null, camRaf = 0, camTimer = 0, camQuad = null, camManual = false, camActive = -1, camShots = 0;
+
+  const insetQuad = () => [{ x: .05, y: .05 }, { x: .95, y: .05 }, { x: .95, y: .95 }, { x: .05, y: .95 }];
+  const clampN = v => Math.min(1, Math.max(0, v));
+  const camPoint = e => {
+    const r = camCanvas.getBoundingClientRect();
+    return { x: clampN((e.clientX - r.left) / r.width), y: clampN((e.clientY - r.top) / r.height) };
+  };
+
+  function drawOverlay() {
+    if (!camQuad) return;
+    const w = camCanvas.width, h = camCanvas.height, lw = Math.max(2, w / 240), rad = Math.max(7, w / 45);
+    cctx.beginPath();
+    camQuad.forEach((p, i) => (i ? cctx.lineTo(p.x * w, p.y * h) : cctx.moveTo(p.x * w, p.y * h)));
+    cctx.closePath();
+    cctx.fillStyle = 'rgba(34,197,94,0.15)'; cctx.fill();
+    cctx.lineWidth = lw; cctx.strokeStyle = '#22c55e'; cctx.stroke();
+    camQuad.forEach(p => {
+      cctx.beginPath(); cctx.arc(p.x * w, p.y * h, rad, 0, Math.PI * 2);
+      cctx.fillStyle = '#fff'; cctx.fill(); cctx.lineWidth = lw; cctx.strokeStyle = '#22c55e'; cctx.stroke();
+    });
+  }
+
+  function camLoop() {
+    if (!camStream) return;
+    if (camVideo.readyState >= 2) cctx.drawImage(camVideo, 0, 0, camCanvas.width, camCanvas.height);
+    drawOverlay();
+    camRaf = requestAnimationFrame(camLoop);
+  }
+
+  // Nhận diện trên ảnh nhỏ; làm mượt để khung không giật theo tay
+  function camDetect() {
+    if (!camStream || camManual || !$('camAuto').checked || camVideo.readyState < 2) return;
+    sctx.drawImage(camVideo, 0, 0, sCanvas.width, sCanvas.height);
+    const c = findPaper(sCanvas);
+    if (!c) { $('camHint').textContent = 'Chưa thấy mép giấy. Đặt tờ giấy trên nền khác màu, hoặc kéo 4 chấm.'; return; }
+    const t = c.map(([x, y]) => ({ x: x / sCanvas.width, y: y / sCanvas.height }));
+    camQuad = camQuad ? camQuad.map((p, i) => ({ x: p.x * .4 + t[i].x * .6, y: p.y * .4 + t[i].y * .6 })) : t;
+    $('camHint').textContent = 'Đã thấy mép giấy. Bấm chụp, hoặc kéo 4 chấm nếu cần chỉnh.';
+  }
+
+  camCanvas.addEventListener('pointerdown', e => {
+    if (!camStream) return;
+    if (!camQuad) camQuad = insetQuad();
+    const p = camPoint(e);
+    let best = 0, bd = Infinity;
+    camQuad.forEach((c, i) => { const d = Math.hypot(c.x - p.x, c.y - p.y); if (d < bd) { bd = d; best = i; } });
+    camActive = best; camManual = true;
+    camCanvas.setPointerCapture(e.pointerId);
+    camQuad[best] = p;
+    $('camHint').textContent = 'Đã chỉnh tay. Bấm "Nhận diện lại" để tự bám lại.';
+    e.preventDefault();
+  });
+  camCanvas.addEventListener('pointermove', e => { if (camActive >= 0) camQuad[camActive] = camPoint(e); });
+  const endDrag = () => { camActive = -1; };
+  camCanvas.addEventListener('pointerup', endDrag);
+  camCanvas.addEventListener('pointercancel', endDrag);
+
+  async function openCam() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $('camInput').click(); return; }
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } },
+        audio: false
+      });
+    } catch (err) {
+      showErr('Không mở được camera. Hãy cho phép dùng camera, hoặc dùng "Chọn ảnh có sẵn".');
+      return;
+    }
+    camVideo.srcObject = camStream;
+    await camVideo.play().catch(() => {});
+    if (!camVideo.videoWidth) await new Promise(r => { camVideo.onloadedmetadata = r; });
+    const vw = camVideo.videoWidth, vh = camVideo.videoHeight;
+    camCanvas.width = Math.min(960, vw);
+    camCanvas.height = Math.round(camCanvas.width * vh / vw);
+    sCanvas.width = SMALL;
+    sCanvas.height = Math.round(SMALL * vh / vw);
+    camQuad = null; camManual = false; camActive = -1; camShots = 0;
+    $('camCount').textContent = '';
+    $('camHint').textContent = 'Đưa tờ giấy vào khung hình.';
+    camModal.classList.remove('hidden');
+    camLoop();
+    camTimer = setInterval(camDetect, 300);
+  }
+
+  function closeCam() {
+    camModal.classList.add('hidden');
+    cancelAnimationFrame(camRaf);
+    clearInterval(camTimer);
+    if (camStream) camStream.getTracks().forEach(t => t.stop());
+    camStream = null;
+    camVideo.srcObject = null;
+    renderScan();
+  }
+
+  // Chụp ảnh độ phân giải cao từ khung hình, nắn theo khung đang hiển thị (nếu có)
+  async function camShot() {
+    if (!camStream || camVideo.readyState < 2) return;
+    const shot = $('camShot');
+    shot.disabled = true;
+    try {
+      const vw = camVideo.videoWidth, vh = camVideo.videoHeight;
+      const k = Math.min(1, 1600 / Math.max(vw, vh));
+      const src = document.createElement('canvas');
+      src.width = Math.round(vw * k); src.height = Math.round(vh * k);
+      src.getContext('2d').drawImage(camVideo, 0, 0, src.width, src.height);
+      const w = src.width, h = src.height;
+      const quad = camQuad ? camQuad.flatMap(p => [p.x * w, p.y * h]) : null;
+      const srcBlob = await encodeJpeg(src);
+      const r = await renderPage(src, quad);
+      scanPages.push({ srcBlob, w, h, quad, blob: r.blob, url: URL.createObjectURL(r.blob), cropped: r.cropped });
+      camShots++;
+      $('camCount').textContent = 'Đã chụp ' + camShots + ' trang';
+      $('camHint').textContent = 'Đã thêm trang. Đưa tờ tiếp theo vào khung.';
+      // Trang sau tự nhận diện lại từ đầu
+      camQuad = null; camManual = false;
+      renderScan();
+    } catch (err) {
+      console.error(err);
+      showErr('Không chụp được trang, hãy thử lại.');
+    } finally {
+      shot.disabled = false;
+    }
+  }
+
+  $('camOpen').addEventListener('click', openCam);
+  $('camShot').addEventListener('click', camShot);
+  $('camDone').addEventListener('click', closeCam);
+  $('camRedetect').addEventListener('click', () => {
+    camManual = false; camQuad = null;
+    $('camHint').textContent = 'Đang tìm lại mép giấy…';
   });
 
   $('scanList').addEventListener('click', e => {
