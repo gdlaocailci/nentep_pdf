@@ -627,7 +627,8 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       italic: await fetchBytes('fonts/Tinos-Italic.ttf'),
       boldItalic: await fetchBytes('fonts/Tinos-BoldItalic.ttf')
     };
-    const embed = bytes => doc.embedFont(bytes, { subset: true });
+    // Nhúng đủ bộ glyph: cắt bớt (subset) làm mất chữ có dấu tiếng Việt với font Tinos
+    const embed = bytes => doc.embedFont(bytes, { subset: false });
     const fonts = {
       regular: await embed(src.regular),
       bold: await embed(src.bold || src.regular),
