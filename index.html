@@ -725,7 +725,8 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   // Tự nhận diện khung giấy, trả về góc theo toạ độ của canvas hoặc null.
   async function autoDetect(canvas) {
     try {
-      const cv = await loadOpenCV();
+      const wait = new Promise((_, rej) => setTimeout(() => rej(new Error('Hết thời gian chờ')), 25000));
+      const cv = await Promise.race([loadOpenCV(), wait]);
       const k = Math.min(1, 1000 / Math.max(canvas.width, canvas.height));
       const small = drawToCanvas(canvas, 1000);
       const q = detectPage(cv, small);
@@ -854,17 +855,28 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     e.target.value = '';                       // cho phép chọn lại cùng ảnh
     for (const f of files) {
       try {
+        setStatus('Đang xử lý ảnh…', 0);
         const src = await fileToSource(f);
-        const quad = $('autoCrop').checked ? await autoDetect(src) : null;
         const srcBlob = await encodeJpeg(src);
-        const r = await renderPage(src, quad);
-        scanPages.push({ srcBlob, w: src.width, h: src.height, quad, blob: r.blob,
-          url: URL.createObjectURL(r.blob), cropped: r.cropped });
+        const page = { srcBlob, w: src.width, h: src.height, quad: null,
+          blob: srcBlob, url: URL.createObjectURL(srcBlob), cropped: false };
+        scanPages.push(page);
+        renderScan();                          // hiện ảnh ngay, không chờ nhận diện
+
+        if ($('autoCrop').checked) {
+          setStatus('Đang nhận diện khung giấy…', 0);
+          page.quad = await autoDetect(src);
+        }
+        const r = await renderPage(src, page.quad);
+        URL.revokeObjectURL(page.url);
+        Object.assign(page, { blob: r.blob, url: URL.createObjectURL(r.blob), cropped: r.cropped });
+        renderScan();
       } catch (err) {
+        console.error(err);
         showErr('Không đọc được ảnh "' + f.name + '". Hãy thử chụp lại.');
       }
     }
-    renderScan();
+    setStatus('');
   });
 
   $('scanList').addEventListener('click', e => {
