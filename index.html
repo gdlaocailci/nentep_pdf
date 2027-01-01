@@ -251,7 +251,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   </div>
 </div>
 
-<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v6, xóa mép đen)</footer>
+<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v7, khung mượt hơn)</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
@@ -935,7 +935,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
 
   // Tìm tờ giấy: khử bóng bằng nền mờ, tách sáng/tối bằng Otsu, lấy vùng lớn nhất có dạng lồi.
   // Trả về 4 góc [tl,tr,br,bl] (toạ độ ảnh đầu vào) hoặc null.
-  function findPaper(canvas) {
+  function findPaper(canvas, fast = false) {
     const W = canvas.width, H = canvas.height, n = W * H;
     const data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
     const g = new Float32Array(n);
@@ -949,7 +949,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     for (let i = 0; i < n; i++) { bright[i] = v[i] > thr ? 1 : 0; dark[i] = 1 - bright[i]; }
 
     let best = null;
-    for (const mask of [bright, dark]) {
+    for (const mask of (fast ? [bright] : [bright, dark])) {
       const reg = largestRegion(mask, W, H);
       if (!reg) continue;
       const frac = reg.length / n;
@@ -968,9 +968,9 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   }
 
   // Tự nhận diện khung giấy trên ảnh gốc, trả về 8 số [x0,y0,...] theo toạ độ ảnh gốc hoặc null.
-  async function autoDetect(canvas) {
+  async function autoDetect(canvas, size = 320) {
     try {
-      const small = drawToCanvas(canvas, 320);
+      const small = drawToCanvas(canvas, size);
       await tick();
       const corners = findPaper(small);
       if (!corners) return null;
@@ -1336,13 +1336,22 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     none: 'Chưa thấy mép giấy: đưa giấy vào khung'
   };
 
+  let camShown = null;                              // khung đang vẽ, nội suy dần về khung mục tiêu
+  function smoothShown() {
+    if (!camQuad) { camShown = null; return; }
+    if (!camShown) camShown = camQuad.map(p => ({ x: p.x, y: p.y }));
+    const k = camState === 'manual' ? 0.6 : 0.25;
+    camShown.forEach((p, i) => { p.x += (camQuad[i].x - p.x) * k; p.y += (camQuad[i].y - p.y) * k; });
+  }
+
   function drawOverlay() {
+    smoothShown();
     const w = camCanvas.width, h = camCanvas.height, lw = Math.max(2, w / 240), rad = Math.max(7, w / 45);
     if (focusMark && Date.now() - focusMark.t < 700) {            // vòng tròn đánh dấu điểm lấy nét
       cctx.beginPath(); cctx.arc(focusMark.x * w, focusMark.y * h, w / 14, 0, Math.PI * 2);
       cctx.lineWidth = lw; cctx.strokeStyle = '#fde047'; cctx.stroke();
     }
-    const q = camQuad || insetQuad();
+    const q = camShown || insetQuad();
     const color = camState === 'none' ? '#f59e0b' : '#22c55e';   // vàng: khung gợi ý, xanh: khung thật
     cctx.save();
     cctx.beginPath();
@@ -1381,7 +1390,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   function camDetect() {
     if (!camStream || camState === 'manual' || !$('camAuto').checked || camVideo.readyState < 2) return;
     sctx.drawImage(camVideo, 0, 0, sCanvas.width, sCanvas.height);
-    const c = findPaper(sCanvas);
+    const c = findPaper(sCanvas, true);
     if (!c) {
       // giữ khung cũ tối đa ~1,5 giây rồi mới bỏ, tránh nhấp nháy
       if (++camMisses > 5) { camQuad = null; camState = 'none'; }
@@ -1390,7 +1399,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     camMisses = 0;
     const t = c.map(([x, y]) => ({ x: x / sCanvas.width, y: y / sCanvas.height }));
     camQuad = camState === 'auto' && camQuad
-      ? camQuad.map((p, i) => ({ x: p.x * .5 + t[i].x * .5, y: p.y * .5 + t[i].y * .5 }))
+      ? camQuad.map((p, i) => ({ x: p.x * .65 + t[i].x * .35, y: p.y * .65 + t[i].y * .35 }))
       : t;
     camState = 'auto';
   }
@@ -1466,7 +1475,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     setHint();
     camModal.classList.remove('hidden');
     camLoop();
-    camTimer = setInterval(camDetect, 250);
+    camTimer = setInterval(camDetect, 300);
   }
 
   function closeCam() {
@@ -1486,7 +1495,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   async function processShot(src, page, snapQuad, isManual, autoOn) {
     let quad = null;
     if (isManual) quad = quadPx(snapQuad, page.w, page.h);
-    else if (autoOn) quad = await autoDetect(src);
+    else if (autoOn) quad = await autoDetect(src, 720);   // chính xác hơn trên ảnh lớn
     if (!quad && snapQuad && !isManual) quad = quadPx(snapQuad, page.w, page.h);
     const srcBlob = await encodeJpeg(src);
     const r = await renderPage(src, quad);
