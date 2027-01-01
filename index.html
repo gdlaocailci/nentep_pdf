@@ -423,7 +423,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     let font = null;
     if ((keepText || ocr) && window.fontkit) {
       out.registerFontkit(fontkit);
-      font = await out.embedFont(await loadFontBytes(), { subset: true });
+      font = await out.embedFont(await loadFontBytes(), { subset: false });
     }
     const worker = ocr && font ? await createOcrWorker() : null;
 
@@ -1745,7 +1745,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     let font = null, worker = null;
     if (ocr) {
       doc.registerFontkit(fontkit);
-      font = await doc.embedFont(await loadFontBytes(), { subset: true });
+      font = await doc.embedFont(await loadFontBytes(), { subset: false });
       worker = await createOcrWorker();
     }
     try {
