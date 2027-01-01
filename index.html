@@ -429,6 +429,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     wrap(runs, size, maxW) {
       const tokens = [];
       for (const r of runs) {
+        if (r.br) { tokens.push({ br: true }); continue; }
         for (const part of r.text.split(/(\s+)/)) {
           if (part !== '') tokens.push({ text: part, bold: r.bold });
         }
@@ -436,6 +437,12 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       const lines = [];
       let line = [], w = 0;
       for (const t of tokens) {
+        if (t.br) {                                   // ngắt dòng bắt buộc (đoạn mới)
+          if (line.length) { while (line.length && isSpace(line[line.length - 1].text)) w -= line.pop().w; }
+          if (line.length) lines.push(line);
+          line = []; w = 0;
+          continue;
+        }
         const font = t.bold ? this.f.bold : this.f.regular;
         const tw = font.widthOfTextAtSize(t.text, size);
         if (isSpace(t.text)) {
@@ -471,7 +478,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
 
     paragraph(runs, { size = 11, bold = false, indent = 0, before = 0, after = 6, prefix = null } = {}) {
       const lh = size * 1.35;
-      let rr = runs.map(r => ({ text: r.text, bold: bold || r.bold }));
+      let rr = runs.map(r => r.br ? r : { text: r.text, bold: bold || r.bold });
       if (prefix) rr = [{ text: prefix + ' ', bold: false }, ...rr];
       const lines = this.wrap(rr, size, this.width - indent);
       this.y -= before;
@@ -496,7 +503,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
 
       rows.forEach((row, ri) => {
         const cells = Array.from({ length: ncol }, (_, c) => {
-          const runs = (row[c] || []).map(r => ({ text: r.text, bold: (header && ri === 0) || r.bold }));
+          const runs = (row[c] || []).map(r => r.br ? r : { text: r.text, bold: (header && ri === 0) || r.bold });
           return this.wrap(runs, size, widths[c] - 2 * pad);
         });
         const n = Math.max(1, ...cells.map(c => c.length));
@@ -521,14 +528,19 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   // Đổi HTML (từ mammoth) thành danh sách khối: tiêu đề, đoạn, mục danh sách, bảng
   function htmlToBlocks(html) {
     const dom = new DOMParser().parseFromString(html, 'text/html');
+    const BLOCK = /^(P|DIV|LI|H[1-6])$/;
     const runsOf = (node, bold = false) => {
       const out = [];
       node.childNodes.forEach(n => {
         if (n.nodeType === 3) out.push({ text: n.textContent, bold });
         else if (n.nodeType === 1) {
-          if (n.tagName === 'BR') out.push({ text: ' ', bold });
+          if (n.tagName === 'BR') out.push({ br: true });
           else if (n.tagName === 'IMG') out.push({ text: '[hình]', bold });
-          else out.push(...runsOf(n, bold || n.tagName === 'STRONG' || n.tagName === 'B'));
+          else if (BLOCK.test(n.tagName)) {
+            out.push({ br: true });                   // mỗi đoạn nằm trên dòng riêng
+            out.push(...runsOf(n, bold || n.tagName === 'STRONG' || n.tagName === 'B'));
+            out.push({ br: true });
+          } else out.push(...runsOf(n, bold || n.tagName === 'STRONG' || n.tagName === 'B'));
         }
       });
       return out;
