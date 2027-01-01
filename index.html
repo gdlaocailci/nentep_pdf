@@ -106,6 +106,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     <div class="scan-list" id="scanList"></div>
     <div class="scanbar">
       <span id="scanCount" style="color:var(--muted)"></span>
+      <label class="keep"><input type="checkbox" id="autoCrop" checked><span>Tự nhận diện và cắt đúng khổ giấy</span></label>
       <label class="keep"><input type="checkbox" id="scanCompress"><span>Nén PDF sau khi tạo (theo mức ở mục 2)</span></label>
       <button id="scanClear" class="hidden" style="background:#64748b">Xóa hết</button>
       <button id="scanBtn" disabled>Tạo PDF</button>
@@ -568,20 +569,134 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   // ---------- Chụp nhiều trang thành một PDF ----------
   let scanPages = [];                         // [{ blob: JPEG, url: ảnh xem trước }]
 
-  async function toJpegBlob(f) {
+  // ---------- Nhận diện và cắt đúng khổ giấy (OpenCV.js, tải khi cần) ----------
+  let cvPromise = null;
+  function loadOpenCV() {
+    if (!cvPromise) cvPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js';
+      s.async = true;
+      s.onerror = () => reject(new Error('Không tải được bộ nhận diện trang'));
+      s.onload = () => {
+        const started = Date.now();
+        const tick = () => {
+          const c = window.cv;
+          if (c && typeof c.then === 'function') return c.then(resolve, reject);
+          if (c && c.Mat) return resolve(c);
+          if (Date.now() - started > 30000) return reject(new Error('Hết thời gian chờ OpenCV'));
+          setTimeout(tick, 100);
+        };
+        tick();
+      };
+      document.head.appendChild(s);
+    });
+    return cvPromise;
+  }
+
+  // Tìm khung giấy lớn nhất (4 đỉnh, lồi). Trả về [x0,y0,x1,y1,x2,y2,x3,y3] hoặc null.
+  function detectPage(cv, canvas) {
+    const src = cv.imread(canvas);
+    const gray = new cv.Mat(), blur = new cv.Mat(), edges = new cv.Mat();
+    const kernel = cv.Mat.ones(3, 3, cv.CV_8U);
+    const contours = new cv.MatVector(), hier = new cv.Mat();
+    let quad = null;
+    try {
+      cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+      cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0);
+      cv.Canny(blur, edges, 50, 150);
+      cv.dilate(edges, edges, kernel);
+      cv.findContours(edges, contours, hier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+      const imgArea = src.rows * src.cols;
+      let best = imgArea * 0.2;                       // khung phải chiếm ít nhất 20% ảnh
+      for (let i = 0; i < contours.size(); i++) {
+        const c = contours.get(i);
+        const area = cv.contourArea(c);
+        if (area > best) {
+          const approx = new cv.Mat();
+          cv.approxPolyDP(c, approx, 0.02 * cv.arcLength(c, true), true);
+          if (approx.rows === 4 && cv.isContourConvex(approx)) {
+            best = area;
+            quad = Array.from(approx.data32S);
+          }
+          approx.delete();
+        }
+        c.delete();
+      }
+      return quad;
+    } finally {
+      [src, gray, blur, edges, kernel, contours, hier].forEach(m => m.delete());
+    }
+  }
+
+  // Nắn phẳng phần trong khung về hình chữ nhật đúng khổ giấy.
+  function warpToPage(cv, full, pts) {
+    const p = [];
+    for (let i = 0; i < 8; i += 2) p.push({ x: pts[i], y: pts[i + 1] });
+    const sum = p.map(q => q.x + q.y), diff = p.map(q => q.y - q.x);
+    const tl = p[sum.indexOf(Math.min(...sum))], br = p[sum.indexOf(Math.max(...sum))];
+    const tr = p[diff.indexOf(Math.min(...diff))], bl = p[diff.indexOf(Math.max(...diff))];
+    const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    const w = Math.round(Math.max(d(tl, tr), d(bl, br)));
+    const h = Math.round(Math.max(d(tl, bl), d(tr, br)));
+
+    const src = cv.imread(full);
+    const srcTri = cv.matFromArray(4, 1, cv.CV_32FC2, [tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y]);
+    const dstTri = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, w, 0, w, h, 0, h]);
+    const M = cv.getPerspectiveTransform(srcTri, dstTri);
+    const dst = new cv.Mat();
+    try {
+      cv.warpPerspective(src, dst, M, new cv.Size(w, h), cv.INTER_LINEAR,
+        cv.BORDER_CONSTANT, new cv.Scalar(255, 255, 255, 255));
+      const out = document.createElement('canvas');
+      out.width = w; out.height = h;
+      cv.imshow(out, dst);
+      return out;
+    } finally {
+      [src, srcTri, dstTri, M, dst].forEach(m => m.delete());
+    }
+  }
+
+  // Giảm cạnh dài xuống tối đa 2000px rồi mã hóa JPEG.
+  function encodeJpeg(canvas) {
+    const k = Math.min(1, 2000 / Math.max(canvas.width, canvas.height));
+    let c = canvas;
+    if (k < 1) {
+      c = document.createElement('canvas');
+      c.width = Math.round(canvas.width * k);
+      c.height = Math.round(canvas.height * k);
+      c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+    }
+    return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('JPEG lỗi')), 'image/jpeg', 0.85));
+  }
+
+  // Đọc ảnh chụp, tự cắt đúng trang nếu bật, trả về { blob, cropped }.
+  async function toJpegBlob(f, autoCrop) {
     const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
-    const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));   // giới hạn cạnh 2000px để nhẹ
-    const c = document.createElement('canvas');
-    c.width = Math.round(bmp.width * k);
-    c.height = Math.round(bmp.height * k);
-    const ctx = c.getContext('2d', { alpha: false });
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, c.width, c.height);
-    ctx.drawImage(bmp, 0, 0, c.width, c.height);
+    const full = document.createElement('canvas');
+    full.width = bmp.width;
+    full.height = bmp.height;
+    full.getContext('2d').drawImage(bmp, 0, 0);
     if (bmp.close) bmp.close();
-    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
-    if (!blob) throw new Error('Không tạo được ảnh JPEG');
-    return blob;
+
+    let out = full, cropped = false;
+    if (autoCrop) {
+      try {
+        const cv = await loadOpenCV();
+        const k = Math.min(1, 1000 / Math.max(full.width, full.height));
+        const small = document.createElement('canvas');
+        small.width = Math.round(full.width * k);
+        small.height = Math.round(full.height * k);
+        small.getContext('2d').drawImage(full, 0, 0, small.width, small.height);
+        const quad = detectPage(cv, small);
+        if (quad) {
+          out = warpToPage(cv, full, quad.map(v => v / k));
+          cropped = true;
+        }
+      } catch (err) {
+        console.warn('Không nhận diện được khung giấy:', err);   // giữ nguyên ảnh gốc
+      }
+    }
+    return { blob: await encodeJpeg(out), cropped };
   }
 
   function renderScan() {
@@ -591,7 +706,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       const el = document.createElement('div');
       el.className = 'thumb';
       el.innerHTML = `<img src="${p.url}" alt="Trang ${i + 1}">
-        <div>Trang ${i + 1}</div>
+        <div>Trang ${i + 1}${p.cropped ? ' · đã cắt' : ''}</div>
         <div class="tools">
           <button data-a="left" data-i="${i}" title="Chuyển lên trước">◀</button>
           <button data-a="del" data-i="${i}" title="Xóa trang">✕</button>
@@ -610,8 +725,8 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     e.target.value = '';                       // cho phép chọn lại cùng ảnh
     for (const f of files) {
       try {
-        const blob = await toJpegBlob(f);
-        scanPages.push({ blob, url: URL.createObjectURL(blob) });
+        const r = await toJpegBlob(f, $('autoCrop').checked);
+        scanPages.push({ blob: r.blob, url: URL.createObjectURL(r.blob), cropped: r.cropped });
       } catch (err) {
         showErr('Không đọc được ảnh "' + f.name + '". Hãy thử chụp lại.');
       }
