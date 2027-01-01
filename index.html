@@ -159,6 +159,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       <label class="keep"><input type="checkbox" id="autoCrop" checked><span>Tự nhận diện và cắt đúng khổ giấy</span></label>
       <label class="keep" title="Bật cho tài liệu giấy. Tắt khi chụp vật thể (tấm xốp, bảng, sản phẩm) để giữ nguyên màu và bề mặt."><input type="checkbox" id="enhance" checked><span>Làm trắng nền, rõ chữ (tài liệu giấy)</span></label>
       <label class="keep"><input type="checkbox" id="scanCompress"><span>Nén PDF sau khi tạo (theo mức ở mục 2)</span></label>
+      <label class="keep" title="Nhận dạng chữ tiếng Việt để tạo lớp chữ tìm kiếm được. Chậm hơn trên điện thoại."><input type="checkbox" id="scanOcr"><span>Tạo lớp chữ tìm kiếm (OCR)</span></label>
       <label class="keep" title="Mỗi trang thành một tệp PDF, gói trong một tệp ZIP. Không nén khi chọn tùy chọn này."><input type="checkbox" id="scanSplit"><span>Xuất mỗi trang thành PDF riêng (ZIP)</span></label>
       <button id="scanClear" class="hidden" style="background:#64748b">Xóa hết</button>
       <button id="scanBtn" disabled>Tạo PDF</button>
@@ -200,6 +201,10 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     <label class="keep">
       <input type="checkbox" id="keepText" checked>
       <span>Giữ lớp chữ có thể chọn và tìm kiếm (áp dụng cho Cân bằng, Mạnh, Tùy chỉnh)</span>
+    </label>
+    <label class="keep" title="Dùng khi PDF chỉ là ảnh (scan hoặc ảnh chụp). Nhận dạng chữ tiếng Việt ngay trên máy, chậm hơn.">
+      <input type="checkbox" id="ocrText">
+      <span>Nhận dạng chữ (OCR) cho trang chỉ là ảnh, để tìm kiếm được (chậm hơn)</span>
     </label>
 
     <p class="note" id="modeNote">
@@ -274,7 +279,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   </div>
 </div>
 
-<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v11, cảnh báo mờ, kéo sắp trang, cài app, ảnh vào danh sách, xuất ZIP từng trang)</footer>
+<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v11, cảnh báo mờ, kéo sắp trang, cài app, ảnh vào danh sách, xuất ZIP, OCR)</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
@@ -410,16 +415,17 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
 
   // Chế độ raster: vẽ từng trang bằng pdf.js, nén thành JPEG, ghép lại bằng pdf-lib.
   // Nếu keepText bật: thêm lớp chữ ẩn (opacity 0) lấy từ tệp gốc để chọn và tìm kiếm được.
-  async function compressRaster(buf, dpi, quality, keepText, onPage) {
+  async function compressRaster(buf, dpi, quality, keepText, onPage, ocr = false) {
     const src = await pdfjsLib.getDocument({ data: buf.slice(0) }).promise;
     const out = await PDFLib.PDFDocument.create();
     const scale = dpi / 72;
 
     let font = null;
-    if (keepText && window.fontkit) {
+    if ((keepText || ocr) && window.fontkit) {
       out.registerFontkit(fontkit);
       font = await out.embedFont(await loadFontBytes(), { subset: true });
     }
+    const worker = ocr && font ? await createOcrWorker() : null;
 
     for (let i = 1; i <= src.numPages; i++) {
       const page = await src.getPage(i);
@@ -443,7 +449,14 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
 
       if (font) {
         const tc = await page.getTextContent();
-        for (const item of tc.items) {
+        const hasText = tc.items.some(it => it.str && it.str.trim());
+        if (worker && !hasText) {
+          // Trang chỉ là ảnh: nhận dạng chữ rồi đặt lớp chữ ẩn đúng vị trí
+          const r = await worker.recognize(canvas);
+          drawOcrWords(p, r.data.words || [],
+            { x: 0, y: 0, w: base.width, h: base.height, cw: canvas.width, ch: canvas.height }, font);
+        }
+        for (const item of (keepText && hasText ? tc.items : [])) {
           if (!item.str || !item.str.trim()) continue;
           // Đổi tọa độ chữ từ không gian PDF sang không gian trang (gốc trên-trái, đơn vị pt)
           const t = pdfjsLib.Util.transform(base.transform, item.transform);
@@ -460,6 +473,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       page.cleanup();
       onPage(i, src.numPages);
     }
+    if (worker) await worker.terminate();
     src.destroy();
     return out.save({ useObjectStreams: true });
   }
@@ -1691,16 +1705,69 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     renderScan();
   });
 
-  async function imagesToPdf(pages) {
+  // ---------- OCR (nhận dạng chữ) chạy trên máy ----------
+  const OCR_LIB = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+  const OCR_LANG = 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/vie/4.0.0_best_int';
+
+  function loadScript(src) {
+    return new Promise((res, rej) => {
+      const el = document.createElement('script');
+      el.src = src; el.onload = res; el.onerror = () => rej(new Error('Không tải được ' + src));
+      document.head.append(el);
+    });
+  }
+
+  // Chỉ tải thư viện và gói tiếng Việt khi người dùng bật OCR
+  async function createOcrWorker() {
+    if (!window.Tesseract) await loadScript(OCR_LIB);
+    return Tesseract.createWorker('vie', 1, { langPath: OCR_LANG, logger: () => {} });
+  }
+
+  // rect: vị trí ảnh trên trang (pt) và kích thước ảnh nhận dạng (px)
+  function drawOcrWords(page, words, rect, font) {
+    const sx = rect.w / rect.cw, sy = rect.h / rect.ch;
+    for (const w of words) {
+      const t = (w.text || '').trim();
+      if (!t || w.confidence < 30) continue;
+      const bb = w.bbox, hPt = (bb.y1 - bb.y0) * sy;
+      try {
+        page.drawText(t, {
+          x: rect.x + bb.x0 * sx,
+          y: rect.y + rect.h - bb.y1 * sy,
+          size: Math.max(4, hPt * 0.85), font, opacity: 0
+        });
+      } catch (e) { /* bỏ qua ký tự font không hỗ trợ */ }
+    }
+  }
+
+  async function imagesToPdf(pages, ocr = false) {
     const doc = await PDFLib.PDFDocument.create();
-    for (const p of pages) {
-      const img = await doc.embedJpg(await p.blob.arrayBuffer());
-      const landscape = img.width > img.height;
-      const W = landscape ? PAGE_H : PAGE_W, H = landscape ? PAGE_W : PAGE_H;
-      const m = 20, s = Math.min((W - 2 * m) / img.width, (H - 2 * m) / img.height);
-      const w = img.width * s, h = img.height * s;
-      const page = doc.addPage([W, H]);
-      page.drawImage(img, { x: (W - w) / 2, y: (H - h) / 2, width: w, height: h });
+    let font = null, worker = null;
+    if (ocr) {
+      doc.registerFontkit(fontkit);
+      font = await doc.embedFont(await loadFontBytes(), { subset: true });
+      worker = await createOcrWorker();
+    }
+    try {
+      for (const p of pages) {
+        const img = await doc.embedJpg(await p.blob.arrayBuffer());
+        const landscape = img.width > img.height;
+        const W = landscape ? PAGE_H : PAGE_W, H = landscape ? PAGE_W : PAGE_H;
+        const m = 20, s = Math.min((W - 2 * m) / img.width, (H - 2 * m) / img.height);
+        const w = img.width * s, h = img.height * s;
+        const x = (W - w) / 2, y = (H - h) / 2;
+        const page = doc.addPage([W, H]);
+        page.drawImage(img, { x, y, width: w, height: h });
+        if (worker) {
+          const canvas = await blobToCanvas(p.blob);
+          const r = await worker.recognize(canvas);
+          drawOcrWords(page, r.data.words || [],
+            { x, y, w, h, cw: canvas.width, ch: canvas.height }, font);
+          canvas.width = canvas.height = 0;
+        }
+      }
+    } finally {
+      if (worker) await worker.terminate();
     }
     return doc.save();
   }
@@ -1758,7 +1825,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
         const entries = [];
         for (let i = 0; i < scanPages.length; i++) {
           setStatus('Đang tạo PDF trang ' + (i + 1) + '/' + scanPages.length + '…', (i + 1) / scanPages.length);
-          const data = await imagesToPdf([scanPages[i]]);
+          const data = await imagesToPdf([scanPages[i]], $('scanOcr').checked);
           entries.push({ name: 'trang-' + String(i + 1).padStart(2, '0') + '.pdf', data });
         }
         const zip = makeZip(entries);
@@ -1768,7 +1835,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
         return;
       }
       setStatus('Đang tạo PDF từ ' + scanPages.length + ' trang…', 0);
-      const bytes = await imagesToPdf(scanPages);
+      const bytes = await imagesToPdf(scanPages, $('scanOcr').checked);
       const name = 'bai-kiem-tra-' + stamp + '.pdf';
       if ($('scanCompress').checked) {
         // Đưa PDF vừa tạo vào luồng nén chung, dùng mức đang chọn ở mục 2
@@ -1813,7 +1880,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       const bytes = opt.mode === 'light'
         ? await compressLight(work)
         : await compressRaster(work, opt.dpi, opt.q, $('keepText').checked, (i, n) =>
-            setStatus(`Đang xử lý trang ${i}/${n}…`, i / n));
+            setStatus(`Đang xử lý trang ${i}/${n}…`, i / n), $('ocrText').checked);
 
       const smaller = bytes.byteLength < work.byteLength;
       const finalBytes = smaller ? bytes : new Uint8Array(work);
