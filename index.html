@@ -134,6 +134,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     <div class="scanbar">
       <span id="scanCount" style="color:var(--muted)"></span>
       <label class="keep"><input type="checkbox" id="autoCrop" checked><span>Tự nhận diện và cắt đúng khổ giấy</span></label>
+      <label class="keep"><input type="checkbox" id="enhance" checked><span>Làm trắng nền, rõ chữ</span></label>
       <label class="keep"><input type="checkbox" id="scanCompress"><span>Nén PDF sau khi tạo (theo mức ở mục 2)</span></label>
       <button id="scanClear" class="hidden" style="background:#64748b">Xóa hết</button>
       <button id="scanBtn" disabled>Tạo PDF</button>
@@ -1020,7 +1021,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
     let w = Math.round(Math.max(d(tl, tr), d(bl, br)));
     let h = Math.round(Math.max(d(tl, bl), d(tr, br)));
-    const s = Math.min(1, 1700 / Math.max(w, h));
+    const s = Math.min(1, 2000 / Math.max(w, h));
     w = Math.max(1, Math.round(w * s));
     h = Math.max(1, Math.round(h * s));
 
@@ -1085,10 +1086,55 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     return c;
   }
 
+  // Lọc cực đại theo cả hai chiều: giữ nền sáng, bỏ các nét chữ đen
+  function maxFilter(g, W, H, r) {
+    const t = new Float32Array(W * H), o = new Float32Array(W * H);
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        let m = 0;
+        const x0 = Math.max(0, x - r), x1 = Math.min(W - 1, x + r);
+        for (let k = x0; k <= x1; k++) { const v = g[y * W + k]; if (v > m) m = v; }
+        t[y * W + x] = m;
+      }
+    for (let x = 0; x < W; x++)
+      for (let y = 0; y < H; y++) {
+        let m = 0;
+        const y0 = Math.max(0, y - r), y1 = Math.min(H - 1, y + r);
+        for (let k = y0; k <= y1; k++) { const v = t[k * W + x]; if (v > m) m = v; }
+        o[y * W + x] = m;
+      }
+    return o;
+  }
+
+  // Làm trắng nền và rõ chữ: chia cho độ sáng nền (khử bóng, nền xám), rồi kéo tương phản.
+  // Trả về canvas mới, không sửa canvas gốc.
+  function whitenPage(canvas) {
+    const W = canvas.width, H = canvas.height, n = W * H;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const cctx = c.getContext('2d', { willReadFrequently: true });
+    cctx.drawImage(canvas, 0, 0);
+    const img = cctx.getImageData(0, 0, W, H), d = img.data;
+    const g = new Float32Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = d[j] * 0.299 + d[j + 1] * 0.587 + d[j + 2] * 0.114;
+    const r = Math.max(6, Math.round(Math.max(W, H) / 60));
+    const bg = boxBlur(maxFilter(g, W, H, r), W, H, r * 2);
+    const LO = 45;                                     // dưới mức này coi như chữ đen
+    for (let i = 0, j = 0; i < n; i++, j += 4) {
+      const x = (g[i] * 255) / (bg[i] + 1);
+      const v = Math.max(0, Math.min(255, ((x - LO) * 255) / (255 - LO)));
+      d[j] = d[j + 1] = d[j + 2] = v;
+      d[j + 3] = 255;
+    }
+    cctx.putImageData(img, 0, 0);
+    return c;
+  }
+
   // Tạo ảnh trang từ canvas nguồn và góc (nếu có).
   async function renderPage(canvas, quad) {
-    if (!quad) return { blob: await encodeJpeg(canvas), cropped: false };
-    return { blob: await encodeJpeg(warpToPage(canvas, quad)), cropped: true };
+    let out = quad ? warpToPage(canvas, quad) : canvas;
+    if ($('enhance').checked) out = whitenPage(out);
+    return { blob: await encodeJpeg(out), cropped: !!quad };
   }
 
   // ---------- Hộp chỉnh 4 góc trang ----------
@@ -1303,12 +1349,13 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     camState = 'auto';
   }
 
+  let camRes = '';
   function setHint() {
-    $('camHint').textContent = {
+    $('camHint').textContent = camRes + ({
       auto: 'Khung xanh đã bám mép giấy. Bấm 📸 Chụp, hoặc kéo 4 chấm nếu cần chỉnh.',
       manual: 'Khung đã chỉnh tay. Bấm "Nhận diện lại" để tự bám lại.',
       none: 'Khung vàng nét đứt: chưa bắt được mép giấy. Đặt tờ giấy trên nền tối, hoặc kéo 4 chấm vào các góc giấy.'
-    }[camState];
+    }[camState]);
   }
   setInterval(() => { if (camStream) setHint(); }, 500);
 
@@ -1332,7 +1379,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $('camInput').click(); return; }
     try {
       camStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1920 } },
         audio: false
       });
     } catch (err) {
@@ -1348,6 +1395,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     sCanvas.width = SMALL;
     sCanvas.height = Math.round(SMALL * vh / vw);
     camQuad = null; camState = 'none'; camActive = -1; camShots = 0; camMisses = 0;
+    camRes = 'Camera ' + vw + '×' + vh + '. Đưa giấy gần để tờ giấy chiếm phần lớn khung. ';
     $('camCount').textContent = '';
     setHint();
     camModal.classList.remove('hidden');
@@ -1372,7 +1420,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     shot.disabled = true;
     try {
       const vw = camVideo.videoWidth, vh = camVideo.videoHeight;
-      const k = Math.min(1, 1600 / Math.max(vw, vh));
+      const k = Math.min(1, 2000 / Math.max(vw, vh));
       const src = document.createElement('canvas');
       src.width = Math.round(vw * k); src.height = Math.round(vh * k);
       src.getContext('2d').drawImage(camVideo, 0, 0, src.width, src.height);
