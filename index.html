@@ -822,33 +822,94 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     return thr;
   }
 
-  // Vùng liên thông lớn nhất nằm hoàn toàn trong ảnh (không chạm mép), dùng BFS
+  // Nền mờ bằng tổng tích lũy (nhanh): dùng để khử bóng và chênh lệch sáng
+  function boxBlur(g, W, H, r) {
+    const S = W + 1, I = new Float64Array(S * (H + 1));
+    for (let y = 0; y < H; y++) {
+      let row = 0;
+      for (let x = 0; x < W; x++) {
+        row += g[y * W + x];
+        I[(y + 1) * S + x + 1] = I[y * S + x + 1] + row;
+      }
+    }
+    const out = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) {
+      const y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
+      for (let x = 0; x < W; x++) {
+        const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1);
+        const sum = I[y1 * S + x1] - I[y0 * S + x1] - I[y1 * S + x0] + I[y0 * S + x0];
+        out[y * W + x] = sum / ((x1 - x0) * (y1 - y0));
+      }
+    }
+    return out;
+  }
+
+  // Vùng liên thông lớn nhất (được phép chạm mép ảnh khi giấy tràn khung)
   function largestRegion(mask, W, H) {
     const seen = new Uint8Array(W * H);
     const queue = new Int32Array(W * H);
     let best = null;
     for (let s = 0; s < W * H; s++) {
       if (!mask[s] || seen[s]) continue;
-      let head = 0, tail = 0, touches = false;
+      let head = 0, tail = 0;
       queue[tail++] = s; seen[s] = 1;
       while (head < tail) {
         const p = queue[head++], x = p % W, y = (p - x) / W;
-        if (x === 0 || y === 0 || x === W - 1 || y === H - 1) touches = true;
         if (x > 0 && mask[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; queue[tail++] = p - 1; }
         if (x < W - 1 && mask[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; queue[tail++] = p + 1; }
         if (y > 0 && mask[p - W] && !seen[p - W]) { seen[p - W] = 1; queue[tail++] = p - W; }
         if (y < H - 1 && mask[p + W] && !seen[p + W]) { seen[p + W] = 1; queue[tail++] = p + W; }
       }
-      if (!touches && (!best || tail > best.length)) best = queue.slice(0, tail);
+      if (!best || tail > best.length) best = queue.slice(0, tail);
     }
     return best;
   }
 
-  // 4 góc (tl, tr, br, bl) của vùng: các điểm cực trị theo x+y và x-y
-  function cornersOf(pix, W) {
+  // Điểm biên của vùng (đủ để tính bao lồi, nhẹ hơn cả vùng)
+  function boundaryPoints(region, W, H) {
+    const inR = new Uint8Array(W * H);
+    for (const p of region) inR[p] = 1;
+    const pts = [];
+    for (const p of region) {
+      const x = p % W, y = (p - x) / W;
+      if (x === 0 || y === 0 || x === W - 1 || y === H - 1 ||
+          !inR[p - 1] || !inR[p + 1] || !inR[p - W] || !inR[p + W]) pts.push([x, y]);
+    }
+    return pts;
+  }
+
+  // Bao lồi (thuật toán Andrew)
+  function convexHull(pts) {
+    pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lo = [], up = [];
+    for (const p of pts) {
+      while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop();
+      lo.push(p);
+    }
+    for (let i = pts.length - 1; i >= 0; i--) {
+      const p = pts[i];
+      while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop();
+      up.push(p);
+    }
+    lo.pop(); up.pop();
+    return lo.concat(up);
+  }
+
+  const polyArea = P => {
+    let a = 0;
+    for (let i = 0; i < P.length; i++) {
+      const [x1, y1] = P[i], [x2, y2] = P[(i + 1) % P.length];
+      a += x1 * y2 - x2 * y1;
+    }
+    return Math.abs(a) / 2;
+  };
+
+  // 4 góc tl, tr, br, bl của bao lồi (cực trị theo x+y và x-y)
+  function quadOf(hull) {
     let tl, tr, br, bl, smin = Infinity, smax = -Infinity, dmin = Infinity, dmax = -Infinity;
-    for (let i = 0; i < pix.length; i++) {
-      const p = pix[i], x = p % W, y = (p - x) / W, s = x + y, d = x - y;
+    for (const [x, y] of hull) {
+      const s = x + y, d = x - y;
       if (s < smin) { smin = s; tl = [x, y]; }
       if (s > smax) { smax = s; br = [x, y]; }
       if (d > dmax) { dmax = d; tr = [x, y]; }
@@ -857,26 +918,48 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     return [tl, tr, br, bl];
   }
 
-  // Tìm tờ giấy trên ảnh nhỏ. Trả về 4 góc [tl,tr,br,bl] (toạ độ ảnh nhỏ) hoặc null.
+  function isConvexQuad(q) {
+    let pos = 0, neg = 0;
+    for (let i = 0; i < 4; i++) {
+      const o = q[i], a = q[(i + 1) % 4], b = q[(i + 2) % 4];
+      const c = (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+      if (c > 0) pos++; else if (c < 0) neg++;
+    }
+    return pos === 0 || neg === 0;
+  }
+
+  // Tìm tờ giấy: khử bóng bằng nền mờ, tách sáng/tối bằng Otsu, lấy vùng lớn nhất có dạng lồi.
+  // Trả về 4 góc [tl,tr,br,bl] (toạ độ ảnh đầu vào) hoặc null.
   function findPaper(canvas) {
     const W = canvas.width, H = canvas.height, n = W * H;
-    const data = canvas.getContext('2d').getImageData(0, 0, W, H).data;
-    const gray = new Uint8Array(n);
+    const data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+    const g = new Float32Array(n);
     for (let i = 0, j = 0; i < n; i++, j += 4)
-      gray[i] = (data[j] * 0.299 + data[j + 1] * 0.587 + data[j + 2] * 0.114) | 0;
-    const thr = otsu(gray);
+      g[i] = data[j] * 0.299 + data[j + 1] * 0.587 + data[j + 2] * 0.114;
+    const bg = boxBlur(g, W, H, Math.max(3, Math.round(Math.max(W, H) / 5)));
+    const v = new Uint8Array(n);
+    for (let i = 0; i < n; i++) v[i] = Math.min(255, (g[i] * 200) / (bg[i] + 1));
+    const thr = otsu(v);
     const bright = new Uint8Array(n), dark = new Uint8Array(n);
-    for (let i = 0; i < n; i++) { bright[i] = gray[i] > thr ? 1 : 0; dark[i] = 1 - bright[i]; }
+    for (let i = 0; i < n; i++) { bright[i] = v[i] > thr ? 1 : 0; dark[i] = 1 - bright[i]; }
 
-    // Thử cả vùng sáng và vùng tối (giấy có thể sáng hơn hoặc tối hơn nền)
     let best = null;
     for (const mask of [bright, dark]) {
       const reg = largestRegion(mask, W, H);
       if (!reg) continue;
       const frac = reg.length / n;
-      if (frac >= 0.15 && frac <= 0.95 && (!best || reg.length > best.length)) best = reg;
+      if (frac < 0.06 || frac > 0.97) continue;
+      const hull = convexHull(boundaryPoints(reg, W, H));
+      if (hull.length < 4) continue;
+      // Giấy là vùng đặc (chữ chỉ chiếm ít diện tích); nền bàn có tờ giấy nằm trong thì bị rỗng
+      const fill = reg.length / Math.max(1, polyArea(hull));
+      if (fill < 0.75) continue;
+      if (!best || fill > best.fill) best = { fill, hull };
     }
-    return best ? cornersOf(best, W) : null;
+    if (!best) return null;
+    const q = quadOf(best.hull);
+    if (!isConvexQuad(q) || polyArea(q) < 0.06 * n) return null;
+    return q;
   }
 
   // Tự nhận diện khung giấy trên ảnh gốc, trả về 8 số [x0,y0,...] theo toạ độ ảnh gốc hoặc null.
@@ -1143,33 +1226,56 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     setStatus('');
   });
 
-  // ---------- Camera trực tiếp: khung xanh bám mép giấy, kéo chỉnh trước khi chụp ----------
+  // ---------- Camera trực tiếp: khung bám mép giấy, kéo chỉnh trước khi chụp ----------
   const camModal = $('camModal'), camVideo = $('camVideo'), camCanvas = $('camCanvas');
   const cctx = camCanvas.getContext('2d');
-  const SMALL = 240;                                  // cạnh ngắn nhất để nhận diện nhanh
+  const SMALL = 320;                                  // cạnh ngắn nhất để nhận diện nhanh
   const sCanvas = document.createElement('canvas');
   const sctx = sCanvas.getContext('2d', { willReadFrequently: true });
-  let camStream = null, camRaf = 0, camTimer = 0, camQuad = null, camManual = false, camActive = -1, camShots = 0;
+  // state: 'none' chưa bắt được mép giấy | 'auto' tự nhận diện | 'manual' người dùng chỉnh tay
+  let camStream = null, camRaf = 0, camTimer = 0, camQuad = null, camState = 'none',
+      camActive = -1, camShots = 0, camMisses = 0;
 
-  const insetQuad = () => [{ x: .05, y: .05 }, { x: .95, y: .05 }, { x: .95, y: .95 }, { x: .05, y: .95 }];
+  const insetQuad = () => [{ x: .1, y: .1 }, { x: .9, y: .1 }, { x: .9, y: .9 }, { x: .1, y: .9 }];
   const clampN = v => Math.min(1, Math.max(0, v));
   const camPoint = e => {
     const r = camCanvas.getBoundingClientRect();
     return { x: clampN((e.clientX - r.left) / r.width), y: clampN((e.clientY - r.top) / r.height) };
   };
+  const LABELS = {
+    auto: 'Đã bắt mép giấy (tự động)',
+    manual: 'Khung chỉnh tay',
+    none: 'Chưa thấy mép giấy: đưa giấy vào khung'
+  };
 
   function drawOverlay() {
-    if (!camQuad) return;
     const w = camCanvas.width, h = camCanvas.height, lw = Math.max(2, w / 240), rad = Math.max(7, w / 45);
+    const q = camQuad || insetQuad();
+    const color = camState === 'none' ? '#f59e0b' : '#22c55e';   // vàng: khung gợi ý, xanh: khung thật
+    cctx.save();
     cctx.beginPath();
-    camQuad.forEach((p, i) => (i ? cctx.lineTo(p.x * w, p.y * h) : cctx.moveTo(p.x * w, p.y * h)));
+    q.forEach((p, i) => (i ? cctx.lineTo(p.x * w, p.y * h) : cctx.moveTo(p.x * w, p.y * h)));
     cctx.closePath();
-    cctx.fillStyle = 'rgba(34,197,94,0.15)'; cctx.fill();
-    cctx.lineWidth = lw; cctx.strokeStyle = '#22c55e'; cctx.stroke();
-    camQuad.forEach(p => {
-      cctx.beginPath(); cctx.arc(p.x * w, p.y * h, rad, 0, Math.PI * 2);
-      cctx.fillStyle = '#fff'; cctx.fill(); cctx.lineWidth = lw; cctx.strokeStyle = '#22c55e'; cctx.stroke();
-    });
+    if (camState === 'none') {
+      cctx.setLineDash([lw * 3, lw * 2]);
+    } else {
+      cctx.fillStyle = 'rgba(34,197,94,0.15)'; cctx.fill();
+    }
+    cctx.lineWidth = lw; cctx.strokeStyle = color; cctx.stroke();
+    cctx.setLineDash([]);
+    if (camState !== 'none') {
+      q.forEach(p => {
+        cctx.beginPath(); cctx.arc(p.x * w, p.y * h, rad, 0, Math.PI * 2);
+        cctx.fillStyle = '#fff'; cctx.fill(); cctx.lineWidth = lw; cctx.strokeStyle = color; cctx.stroke();
+      });
+    }
+    // nhãn trạng thái ở góc trên
+    const text = LABELS[camState], fs = Math.max(14, w / 32);
+    cctx.font = `600 ${fs}px sans-serif`;
+    const tw = cctx.measureText(text).width + 16;
+    cctx.fillStyle = 'rgba(0,0,0,0.6)'; cctx.fillRect(8, 8, tw, fs + 12);
+    cctx.fillStyle = color; cctx.fillText(text, 16, 8 + fs + 2);
+    cctx.restore();
   }
 
   function camLoop() {
@@ -1179,16 +1285,32 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     camRaf = requestAnimationFrame(camLoop);
   }
 
-  // Nhận diện trên ảnh nhỏ; làm mượt để khung không giật theo tay
+  // Nhận diện liên tục trên ảnh nhỏ; làm mượt để khung không giật
   function camDetect() {
-    if (!camStream || camManual || !$('camAuto').checked || camVideo.readyState < 2) return;
+    if (!camStream || camState === 'manual' || !$('camAuto').checked || camVideo.readyState < 2) return;
     sctx.drawImage(camVideo, 0, 0, sCanvas.width, sCanvas.height);
     const c = findPaper(sCanvas);
-    if (!c) { $('camHint').textContent = 'Chưa thấy mép giấy. Đặt tờ giấy trên nền khác màu, hoặc kéo 4 chấm.'; return; }
+    if (!c) {
+      // giữ khung cũ tối đa ~1,5 giây rồi mới bỏ, tránh nhấp nháy
+      if (++camMisses > 5) { camQuad = null; camState = 'none'; }
+      return;
+    }
+    camMisses = 0;
     const t = c.map(([x, y]) => ({ x: x / sCanvas.width, y: y / sCanvas.height }));
-    camQuad = camQuad ? camQuad.map((p, i) => ({ x: p.x * .4 + t[i].x * .6, y: p.y * .4 + t[i].y * .6 })) : t;
-    $('camHint').textContent = 'Đã thấy mép giấy. Bấm chụp, hoặc kéo 4 chấm nếu cần chỉnh.';
+    camQuad = camState === 'auto' && camQuad
+      ? camQuad.map((p, i) => ({ x: p.x * .5 + t[i].x * .5, y: p.y * .5 + t[i].y * .5 }))
+      : t;
+    camState = 'auto';
   }
+
+  function setHint() {
+    $('camHint').textContent = {
+      auto: 'Khung xanh đã bám mép giấy. Bấm 📸 Chụp, hoặc kéo 4 chấm nếu cần chỉnh.',
+      manual: 'Khung đã chỉnh tay. Bấm "Nhận diện lại" để tự bám lại.',
+      none: 'Khung vàng nét đứt: chưa bắt được mép giấy. Đặt tờ giấy trên nền tối, hoặc kéo 4 chấm vào các góc giấy.'
+    }[camState];
+  }
+  setInterval(() => { if (camStream) setHint(); }, 500);
 
   camCanvas.addEventListener('pointerdown', e => {
     if (!camStream) return;
@@ -1196,10 +1318,9 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     const p = camPoint(e);
     let best = 0, bd = Infinity;
     camQuad.forEach((c, i) => { const d = Math.hypot(c.x - p.x, c.y - p.y); if (d < bd) { bd = d; best = i; } });
-    camActive = best; camManual = true;
+    camActive = best; camState = 'manual';
     camCanvas.setPointerCapture(e.pointerId);
     camQuad[best] = p;
-    $('camHint').textContent = 'Đã chỉnh tay. Bấm "Nhận diện lại" để tự bám lại.';
     e.preventDefault();
   });
   camCanvas.addEventListener('pointermove', e => { if (camActive >= 0) camQuad[camActive] = camPoint(e); });
@@ -1226,12 +1347,12 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     camCanvas.height = Math.round(camCanvas.width * vh / vw);
     sCanvas.width = SMALL;
     sCanvas.height = Math.round(SMALL * vh / vw);
-    camQuad = null; camManual = false; camActive = -1; camShots = 0;
+    camQuad = null; camState = 'none'; camActive = -1; camShots = 0; camMisses = 0;
     $('camCount').textContent = '';
-    $('camHint').textContent = 'Đưa tờ giấy vào khung hình.';
+    setHint();
     camModal.classList.remove('hidden');
     camLoop();
-    camTimer = setInterval(camDetect, 300);
+    camTimer = setInterval(camDetect, 250);
   }
 
   function closeCam() {
@@ -1244,7 +1365,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     renderScan();
   }
 
-  // Chụp ảnh độ phân giải cao từ khung hình, nắn theo khung đang hiển thị (nếu có)
+  // Chụp ảnh độ phân giải cao. Nếu đang tự nhận diện, bắt lại khung trên ảnh lớn cho chính xác hơn.
   async function camShot() {
     if (!camStream || camVideo.readyState < 2) return;
     const shot = $('camShot');
@@ -1256,15 +1377,16 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       src.width = Math.round(vw * k); src.height = Math.round(vh * k);
       src.getContext('2d').drawImage(camVideo, 0, 0, src.width, src.height);
       const w = src.width, h = src.height;
-      const quad = camQuad ? camQuad.flatMap(p => [p.x * w, p.y * h]) : null;
+      let quad = null;
+      if (camState !== 'manual' && $('camAuto').checked) quad = await autoDetect(src);
+      if (!quad && camQuad) quad = camQuad.flatMap(p => [p.x * w, p.y * h]);
       const srcBlob = await encodeJpeg(src);
       const r = await renderPage(src, quad);
       scanPages.push({ srcBlob, w, h, quad, blob: r.blob, url: URL.createObjectURL(r.blob), cropped: r.cropped });
       camShots++;
       $('camCount').textContent = 'Đã chụp ' + camShots + ' trang';
-      $('camHint').textContent = 'Đã thêm trang. Đưa tờ tiếp theo vào khung.';
       // Trang sau tự nhận diện lại từ đầu
-      camQuad = null; camManual = false;
+      camQuad = null; camState = 'none'; camMisses = 0;
       renderScan();
     } catch (err) {
       console.error(err);
@@ -1277,10 +1399,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   $('camOpen').addEventListener('click', openCam);
   $('camShot').addEventListener('click', camShot);
   $('camDone').addEventListener('click', closeCam);
-  $('camRedetect').addEventListener('click', () => {
-    camManual = false; camQuad = null;
-    $('camHint').textContent = 'Đang tìm lại mép giấy…';
-  });
+  $('camRedetect').addEventListener('click', () => { camQuad = null; camState = 'none'; camMisses = 0; });
 
   $('scanList').addEventListener('click', e => {
     const b = e.target.closest('button');
