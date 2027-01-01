@@ -56,6 +56,10 @@ input[type=range]{width:100%;accent-color:var(--primary)}
 #camCanvas{display:block;width:auto;max-width:100%;max-height:60vh;margin:0 auto;touch-action:none}
 #camVideo{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none}
 .cam-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.thumb.dragging{opacity:.6;outline:2px dashed #0f766e;outline-offset:2px}
+.undo-bar{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;gap:14px;align-items:center;background:#1e293b;color:#fff;padding:10px 16px;border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.25);z-index:50}
+.undo-bar button{background:transparent;color:#67e8f9;border:0;font-weight:600;cursor:pointer}
+.undo-bar[hidden]{display:none}
 .cam-strip{display:flex;gap:6px;overflow-x:auto;min-height:56px;margin:8px 0}
 .cam-strip img,.cam-strip .ph{height:56px;width:44px;object-fit:cover;border-radius:4px;border:1px solid #cbd5e1;flex:0 0 auto}
 .cam-strip .ph{display:flex;align-items:center;justify-content:center;font-size:.7rem;color:#64748b;background:#f1f5f9}
@@ -252,7 +256,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   </div>
 </div>
 
-<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v10, chụp vật thể)</footer>
+<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v11, cảnh báo mờ, kéo sắp trang)</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
@@ -1167,10 +1171,31 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   }
 
   // Tạo ảnh trang từ canvas nguồn và góc (nếu có).
+  // Độ nét: phương sai của Laplace trên ảnh thu nhỏ. Thấp nghĩa là chữ mờ.
+  const BLUR_MIN = 2500;
+  function sharpness(canvas) {
+    const k = Math.min(1, 600 / Math.max(canvas.width, canvas.height));
+    const w = Math.max(3, Math.round(canvas.width * k)), h = Math.max(3, Math.round(canvas.height * k));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const cx = c.getContext('2d', { willReadFrequently: true });
+    cx.drawImage(canvas, 0, 0, w, h);
+    const d = cx.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+    for (let i = 0, j = 0; i < w * h; i++, j += 4) g[i] = d[j] * 0.299 + d[j + 1] * 0.587 + d[j + 2] * 0.114;
+    let s = 0, s2 = 0, n = 0;
+    for (let y = 1; y < h - 1; y++)
+      for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x, l = 4 * g[i] - g[i - 1] - g[i + 1] - g[i - w] - g[i + w];
+        s += l; s2 += l * l; n++;
+      }
+    return n ? s2 / n - (s / n) * (s / n) : 0;
+  }
+
   async function renderPage(canvas, quad) {
     let out = quad ? warpToPage(canvas, quad) : canvas;
+    const sharp = sharpness(out);                 // đo trước khi làm trắng, để đúng độ nét thật
     if ($('enhance').checked) out = whitenPage(out);
-    return { blob: await encodeJpeg(out, 0.93), cropped: !!quad };
+    return { blob: await encodeJpeg(out, 0.93), cropped: !!quad, blurry: sharp < BLUR_MIN };
   }
 
   // ---------- Hộp chỉnh 4 góc trang ----------
@@ -1246,7 +1271,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       const quad = corners.flatMap(c => [c.x * p.w, c.y * p.h]);
       const r = await renderPage(await blobToCanvas(p.srcBlob), quad);
       URL.revokeObjectURL(p.url);
-      Object.assign(p, { quad, blob: r.blob, url: URL.createObjectURL(r.blob), cropped: true });
+      Object.assign(p, { quad, blob: r.blob, url: URL.createObjectURL(r.blob), cropped: true, blurry: r.blurry });
       closeCrop();
       renderScan();
     } catch (err) {
@@ -1263,9 +1288,10 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     scanPages.forEach((p, i) => {
       const el = document.createElement('div');
       el.className = 'thumb';
-      const img = p.pending ? '<div class="ph" style="height:120px">Đang xử lý…</div>' : `<img src="${p.url}" alt="Trang ${i + 1}">`;
+      el.dataset.idx = i;
+      const img = p.pending ? '<div class="ph" style="height:120px">Đang xử lý…</div>' : `<img src="${p.url}" alt="Trang ${i + 1}" loading="lazy" decoding="async">`;
       el.innerHTML = `${img}
-        <div>Trang ${i + 1}${p.cropped ? ' · đã cắt' : ''}</div>
+        <div>Trang ${i + 1}${p.cropped ? ' · đã cắt' : ''}${p.blurry ? ' · <b style="color:#b91c1c">có thể mờ</b>' : ''}</div>
         <div class="tools">
           <button data-a="left" data-i="${i}" title="Chuyển lên trước">◀</button>
           <button data-a="edit" data-i="${i}" title="Chỉnh 4 góc" ${p.pending ? 'disabled' : ''}>✎</button>
@@ -1310,7 +1336,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
         }
         const r = await renderPage(src, page.quad);
         URL.revokeObjectURL(page.url);
-        Object.assign(page, { blob: r.blob, url: URL.createObjectURL(r.blob), cropped: r.cropped });
+        Object.assign(page, { blob: r.blob, url: URL.createObjectURL(r.blob), cropped: r.cropped, blurry: r.blurry });
         renderScan();
       } catch (err) {
         console.error(err);
@@ -1507,7 +1533,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     const r = await renderPage(src, quad);
     Object.assign(page, {
       srcBlob, quad, blob: r.blob, url: URL.createObjectURL(r.blob),
-      cropped: r.cropped, pending: false
+      cropped: r.cropped, blurry: r.blurry, pending: false
     });
   }
 
@@ -1549,8 +1575,8 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     const i = +b.dataset.i;
     if (b.dataset.a === 'edit') { openCrop(i); return; }
     if (b.dataset.a === 'del') {
-      URL.revokeObjectURL(scanPages[i].url);
-      scanPages.splice(i, 1);
+      const [removed] = scanPages.splice(i, 1);
+      showUndo(removed, i);
     } else {
       const j = b.dataset.a === 'left' ? i - 1 : i + 1;
       if (j < 0 || j >= scanPages.length) return;
@@ -1558,6 +1584,77 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     }
     renderScan();
   });
+
+  // Hoàn tác xóa trang trong 6 giây
+  let undoTimer = 0;
+  function showUndo(page, at) {
+    let bar = $('undoBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'undoBar';
+      bar.className = 'undo-bar';
+      document.body.append(bar);
+    }
+    bar.innerHTML = '<span>Đã xóa một trang.</span><button type="button">Hoàn tác</button>';
+    bar.hidden = false;
+    clearTimeout(undoTimer);
+    bar.querySelector('button').onclick = () => {
+      clearTimeout(undoTimer);
+      scanPages.splice(Math.min(at, scanPages.length), 0, page);
+      bar.hidden = true;
+      renderScan();
+    };
+    undoTimer = setTimeout(() => {
+      bar.hidden = true;
+      if (page.url) URL.revokeObjectURL(page.url);
+    }, 6000);
+  }
+
+  // Kéo để đổi thứ tự trang: chuột kéo ngay, cảm ứng giữ một chút rồi kéo
+  let drag = null;
+  $('scanList').addEventListener('pointerdown', e => {
+    const t = e.target.closest('.thumb');
+    if (!t || e.target.closest('button') || scanPages.length < 2) return;
+    drag = { el: t, from: +t.dataset.idx, x: e.clientX, y: e.clientY, id: e.pointerId, on: false, timer: 0, mouse: e.pointerType === 'mouse' };
+    if (!drag.mouse) drag.timer = setTimeout(() => drag && startDrag(), 350);
+  });
+  function startDrag() {
+    if (!drag) return;
+    drag.on = true;
+    drag.el.classList.add('dragging');
+    if (navigator.vibrate) navigator.vibrate(15);
+  }
+  function moveDrag(x, y) {
+    const t = document.elementsFromPoint(x, y).find(n => n.classList && n.classList.contains('thumb') && n !== drag.el);
+    if (!t) return;
+    const j = +t.dataset.idx;
+    if (j === drag.from) return;
+    const [page] = scanPages.splice(drag.from, 1);
+    scanPages.splice(j, 0, page);
+    drag.from = j;
+    renderScan();
+    drag.el = $('scanList').querySelector(`.thumb[data-idx="${j}"]`);
+    drag.el.classList.add('dragging');
+  }
+  document.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const moved = Math.hypot(e.clientX - drag.x, e.clientY - drag.y);
+    if (!drag.on) {
+      if (drag.mouse && moved > 8) startDrag();
+      else if (!drag.mouse && moved > 8) { clearTimeout(drag.timer); drag = null; }   // cuộn trang, không kéo
+      return;
+    }
+    e.preventDefault();
+    moveDrag(e.clientX, e.clientY);
+  });
+  const endPageDrag = () => {
+    if (!drag) return;
+    clearTimeout(drag.timer);
+    if (drag.on) drag.el.classList.remove('dragging');
+    drag = null;
+  };
+  document.addEventListener('pointerup', endPageDrag);
+  document.addEventListener('pointercancel', endPageDrag);
 
   $('scanCompress').addEventListener('change', renderScan);
 
