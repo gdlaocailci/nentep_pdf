@@ -1728,7 +1728,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     const sx = rect.w / rect.cw, sy = rect.h / rect.ch;
     for (const w of words) {
       const t = (w.text || '').trim();
-      if (!t || w.confidence < 30) continue;
+      if (!t || w.confidence < 50) continue;
       const bb = w.bbox, hPt = (bb.y1 - bb.y0) * sy;
       try {
         page.drawText(t, {
