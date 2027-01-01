@@ -251,7 +251,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   </div>
 </div>
 
-<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v5, chạm để lấy nét)</footer>
+<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v6, xóa mép đen)</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
@@ -1134,8 +1134,14 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     const v = new Float32Array(n);
     // Vùng tối rộng (bàn, mép ngoài tờ giấy): làm trắng; nét chữ mảnh thì giữ lại
     const local = boxBlur(g, W, H, 6);
+    // Dải mép (khoảng 1,5% cạnh ảnh): phần ngoài khung camera hay bị đen, xóa các điểm tối ở đây.
+    // Chỉ áp dụng ở dải mép nên chữ ở giữa trang không bị ảnh hưởng.
+    const edge = Math.max(4, Math.round(Math.max(W, H) * 0.015));
     for (let i = 0; i < n; i++) {
       const t = (g[i] / (bg[i] + 1) - LO) / (HI - LO);
+      const x = i % W, y = (i - x) / W;
+      const inEdge = x < edge || y < edge || x >= W - edge || y >= H - edge;
+      if (inEdge && g[i] / (bg[i] + 1) < 0.7) { v[i] = 255; continue; }
       v[i] = local[i] < 110 ? 255 : 255 * Math.max(0, Math.min(1, t));
     }
     // Làm nét: tăng tương phản viền nét chữ (unsharp mask nhẹ trên 4 điểm lân cận)
