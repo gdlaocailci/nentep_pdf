@@ -132,12 +132,12 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       <label class="btn2" for="camInput">🖼 Chọn ảnh có sẵn</label>
     </div>
     <input type="file" id="camInput" accept="image/*" multiple>
-    <p class="note" style="margin:8px 0 4px">Khung xanh tự bám theo mép giấy. Kéo 4 chấm để chỉnh trước khi bấm chụp. Có thể sắp xếp lại hoặc xóa trang trước khi tạo PDF.</p>
+    <p class="note" style="margin:8px 0 4px">Khung xanh tự bám theo mép giấy. Kéo 4 chấm để chỉnh trước khi bấm chụp. Khi chụp vật thể như tấm xốp hoặc bảng, bỏ tick "Làm trắng nền" và "Tự nhận diện" để giữ nguyên ảnh.</p>
     <div class="scan-list" id="scanList"></div>
     <div class="scanbar">
       <span id="scanCount" style="color:var(--muted)"></span>
       <label class="keep"><input type="checkbox" id="autoCrop" checked><span>Tự nhận diện và cắt đúng khổ giấy</span></label>
-      <label class="keep"><input type="checkbox" id="enhance" checked><span>Làm trắng nền, rõ chữ</span></label>
+      <label class="keep" title="Bật cho tài liệu giấy. Tắt khi chụp vật thể (tấm xốp, bảng, sản phẩm) để giữ nguyên màu và bề mặt."><input type="checkbox" id="enhance" checked><span>Làm trắng nền, rõ chữ (tài liệu giấy)</span></label>
       <label class="keep"><input type="checkbox" id="scanCompress"><span>Nén PDF sau khi tạo (theo mức ở mục 2)</span></label>
       <button id="scanClear" class="hidden" style="background:#64748b">Xóa hết</button>
       <button id="scanBtn" disabled>Tạo PDF</button>
@@ -251,7 +251,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   </div>
 </div>
 
-<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v9, giữ nét chữ)</footer>
+<footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn. · Phiên bản 2027-01-01 (làm trắng nền v10, chụp vật thể)</footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
