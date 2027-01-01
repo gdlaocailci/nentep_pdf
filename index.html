@@ -37,6 +37,19 @@ h2{font-size:1.05rem;margin:0 0 14px}
 input[type=range]{width:100%;accent-color:var(--primary)}
 .keep{display:flex;gap:8px;align-items:flex-start;margin-top:16px;font-size:.95rem;cursor:pointer}
 .keep input{margin-top:4px;accent-color:var(--primary)}
+.btn2{display:block;text-align:center;background:#0f766e;color:#fff;border-radius:10px;padding:13px 18px;font-weight:600;cursor:pointer;margin-bottom:12px}
+.btn2:hover{background:#115e59}
+.scanbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.scanbar button{width:auto;padding:11px 16px}
+.scanbar .keep{margin:0}
+.scan-list{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:12px}
+.scan-list:empty{display:none}
+.thumb{border:1px solid var(--border);border-radius:10px;padding:6px;text-align:center;font-size:.85rem;background:#fff}
+.thumb img{width:100%;height:120px;object-fit:cover;border-radius:6px;background:#f1f5f9}
+.tools{display:flex;justify-content:space-between;gap:4px;margin-top:6px}
+.tools button{width:auto;padding:4px 8px;font-size:.85rem;background:#475569}
+.tools button:hover:not(:disabled){background:#334155}
+#camInput{display:none}
 .note{font-size:.85rem;color:#854d0e;background:#fffbeb;border:1px solid #fde68a;padding:10px 12px;border-radius:8px;margin-top:14px}
 button{font:inherit;border:0;border-radius:10px;padding:13px 18px;background:var(--primary);color:#fff;font-weight:600;cursor:pointer;width:100%;transition:.15s}
 button:hover:not(:disabled){background:var(--primary-d)}
@@ -56,7 +69,7 @@ button:disabled{background:#94a3b8;cursor:not-allowed}
 .hidden{display:none !important}
 .privacy{display:flex;gap:10px;align-items:flex-start;font-size:.9rem;color:#166534;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:12px 14px;margin-bottom:18px}
 footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32px}
-@media(max-width:640px){.presets{grid-template-columns:1fr 1fr}.custom{grid-template-columns:1fr}.stats{grid-template-columns:1fr}}
+@media(max-width:640px){.scan-list{grid-template-columns:repeat(2,1fr)}.presets{grid-template-columns:1fr 1fr}.custom{grid-template-columns:1fr}.stats{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -82,6 +95,20 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     <div class="fileinfo hidden" id="fileInfo">
       <div id="fileName"></div>
       <span id="fileSize"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Hoặc chụp bài kiểm tra bằng camera</h2>
+    <label class="btn2" for="camInput">📷 Chụp hoặc thêm trang</label>
+    <input type="file" id="camInput" accept="image/*" capture="environment" multiple>
+    <p class="note" style="margin:0 0 4px">Chụp từng trang rồi bấm "Chụp hoặc thêm trang" để thêm tiếp. Có thể sắp xếp lại hoặc xóa trang trước khi tạo PDF.</p>
+    <div class="scan-list" id="scanList"></div>
+    <div class="scanbar">
+      <span id="scanCount" style="color:var(--muted)"></span>
+      <label class="keep"><input type="checkbox" id="scanCompress"><span>Nén PDF sau khi tạo (theo mức ở mục 2)</span></label>
+      <button id="scanClear" class="hidden" style="background:#64748b">Xóa hết</button>
+      <button id="scanBtn" disabled>Tạo PDF</button>
     </div>
   </section>
 
@@ -538,6 +565,144 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   }
 
   // ---------- Nút nén ----------
+  // ---------- Chụp nhiều trang thành một PDF ----------
+  let scanPages = [];                         // [{ blob: JPEG, url: ảnh xem trước }]
+
+  async function toJpegBlob(f) {
+    const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
+    const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));   // giới hạn cạnh 2000px để nhẹ
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k);
+    c.height = Math.round(bmp.height * k);
+    const ctx = c.getContext('2d', { alpha: false });
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(bmp, 0, 0, c.width, c.height);
+    if (bmp.close) bmp.close();
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+    if (!blob) throw new Error('Không tạo được ảnh JPEG');
+    return blob;
+  }
+
+  function renderScan() {
+    const box = $('scanList');
+    box.innerHTML = '';
+    scanPages.forEach((p, i) => {
+      const el = document.createElement('div');
+      el.className = 'thumb';
+      el.innerHTML = `<img src="${p.url}" alt="Trang ${i + 1}">
+        <div>Trang ${i + 1}</div>
+        <div class="tools">
+          <button data-a="left" data-i="${i}" title="Chuyển lên trước">◀</button>
+          <button data-a="del" data-i="${i}" title="Xóa trang">✕</button>
+          <button data-a="right" data-i="${i}" title="Chuyển ra sau">▶</button>
+        </div>`;
+      box.appendChild(el);
+    });
+    $('scanCount').textContent = scanPages.length ? scanPages.length + ' trang' : '';
+    $('scanBtn').disabled = scanPages.length === 0;
+    $('scanClear').classList.toggle('hidden', scanPages.length === 0);
+    $('scanBtn').textContent = $('scanCompress').checked ? 'Tạo và nén PDF' : 'Tạo PDF';
+  }
+
+  $('camInput').addEventListener('change', async e => {
+    const files = [...e.target.files];
+    e.target.value = '';                       // cho phép chọn lại cùng ảnh
+    for (const f of files) {
+      try {
+        const blob = await toJpegBlob(f);
+        scanPages.push({ blob, url: URL.createObjectURL(blob) });
+      } catch (err) {
+        showErr('Không đọc được ảnh "' + f.name + '". Hãy thử chụp lại.');
+      }
+    }
+    renderScan();
+  });
+
+  $('scanList').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const i = +b.dataset.i;
+    if (b.dataset.a === 'del') {
+      URL.revokeObjectURL(scanPages[i].url);
+      scanPages.splice(i, 1);
+    } else {
+      const j = b.dataset.a === 'left' ? i - 1 : i + 1;
+      if (j < 0 || j >= scanPages.length) return;
+      [scanPages[i], scanPages[j]] = [scanPages[j], scanPages[i]];
+    }
+    renderScan();
+  });
+
+  $('scanCompress').addEventListener('change', renderScan);
+
+  $('scanClear').addEventListener('click', () => {
+    scanPages.forEach(p => URL.revokeObjectURL(p.url));
+    scanPages = [];
+    renderScan();
+  });
+
+  async function imagesToPdf(pages) {
+    const doc = await PDFLib.PDFDocument.create();
+    for (const p of pages) {
+      const img = await doc.embedJpg(await p.blob.arrayBuffer());
+      const landscape = img.width > img.height;
+      const W = landscape ? PAGE_H : PAGE_W, H = landscape ? PAGE_W : PAGE_H;
+      const m = 20, s = Math.min((W - 2 * m) / img.width, (H - 2 * m) / img.height);
+      const w = img.width * s, h = img.height * s;
+      const page = doc.addPage([W, H]);
+      page.drawImage(img, { x: (W - w) / 2, y: (H - h) / 2, width: w, height: h });
+    }
+    return doc.save();
+  }
+
+  function showDirectResult(bytes, name) {
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    downloadUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    const dl = $('dl');
+    dl.href = downloadUrl;
+    dl.download = name;
+    $('sOrig').textContent = fmt(bytes.byteLength);
+    $('sNew').textContent = fmt(bytes.byteLength);
+    $('sSave').textContent = '0%';
+    $('resultMsg').textContent = 'Đã tạo PDF từ ' + scanPages.length + ' trang. Bạn có thể tải tệp về.';
+    $('result').classList.remove('hidden');
+    setStatus('Hoàn tất.', 1);
+  }
+
+  $('scanBtn').addEventListener('click', async () => {
+    if (!scanPages.length) return;
+    clearErr();
+    $('scanBtn').disabled = true;
+    $('result').classList.add('hidden');
+    try {
+      setStatus('Đang tạo PDF từ ' + scanPages.length + ' trang…', 0);
+      const bytes = await imagesToPdf(scanPages);
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+      const name = 'bai-kiem-tra-' + stamp + '.pdf';
+      if ($('scanCompress').checked) {
+        // Đưa PDF vừa tạo vào luồng nén chung, dùng mức đang chọn ở mục 2
+        file = new File([bytes], name, { type: 'application/pdf' });
+        isOffice = false;
+        $('fileName').textContent = name;
+        $('fileSize').textContent = fmt(bytes.byteLength);
+        $('fileInfo').classList.remove('hidden');
+        btn.disabled = false;
+        btn.textContent = 'Nén lại với mức đã chọn';
+        await runPipeline();
+      } else {
+        showDirectResult(bytes, name);
+      }
+    } catch (err) {
+      console.error(err);
+      showErr('Không tạo được PDF. Vui lòng thử lại.');
+      setStatus('');
+      $('progressWrap').classList.add('hidden');
+    } finally {
+      $('scanBtn').disabled = scanPages.length === 0;
+    }
+  });
+
   // Chạy tự động sau khi chọn tệp: chuyển sang PDF (nếu cần) rồi nén theo mức đang chọn.
   async function runPipeline() {
     if (!file) return;
