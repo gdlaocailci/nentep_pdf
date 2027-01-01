@@ -47,9 +47,21 @@ input[type=range]{width:100%;accent-color:var(--primary)}
 .thumb{border:1px solid var(--border);border-radius:10px;padding:6px;text-align:center;font-size:.85rem;background:#fff}
 .thumb img{width:100%;height:120px;object-fit:cover;border-radius:6px;background:#f1f5f9}
 .tools{display:flex;justify-content:space-between;gap:4px;margin-top:6px}
+.tools button[data-a=edit]{background:#0f766e}
 .tools button{width:auto;padding:4px 8px;font-size:.85rem;background:#475569}
 .tools button:hover:not(:disabled){background:#334155}
 #camInput{display:none}
+.modal{position:fixed;inset:0;background:rgba(15,23,42,.6);display:flex;align-items:center;justify-content:center;padding:12px;z-index:50}
+.modal.hidden{display:none !important}
+.modal-box{background:#fff;border-radius:14px;padding:18px;width:100%;max-width:680px;max-height:95vh;overflow:auto}
+.modal-box h2{margin-bottom:10px}
+.modal-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.modal-actions button{width:auto;padding:11px 16px}
+.crop-stage{position:relative;width:100%;user-select:none;touch-action:none}
+.crop-stage img{display:block;width:100%;height:auto;border-radius:6px}
+.crop-stage svg{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+#cropPoly{fill:rgba(37,99,235,.15);stroke:#2563eb;stroke-width:2;vector-effect:non-scaling-stroke}
+.handle{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;background:rgba(37,99,235,.9);border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);cursor:grab;touch-action:none}
 .note{font-size:.85rem;color:#854d0e;background:#fffbeb;border:1px solid #fde68a;padding:10px 12px;border-radius:8px;margin-top:14px}
 button{font:inherit;border:0;border-radius:10px;padding:13px 18px;background:var(--primary);color:#fff;font-weight:600;cursor:pointer;width:100%;transition:.15s}
 button:hover:not(:disabled){background:var(--primary-d)}
@@ -180,6 +192,26 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     <p id="supportInfo" style="text-align:center;margin:12px 0 0;font-size:.95rem"></p>
   </section>
 </main>
+
+<div class="modal hidden" id="cropModal">
+  <div class="modal-box">
+    <h2>Chỉnh 4 góc trang</h2>
+    <div class="crop-stage" id="cropStage">
+      <img id="cropImg" alt="Ảnh trang">
+      <svg viewBox="0 0 1 1" preserveAspectRatio="none"><polygon id="cropPoly"/></svg>
+      <div class="handle" data-k="0"></div>
+      <div class="handle" data-k="1"></div>
+      <div class="handle" data-k="2"></div>
+      <div class="handle" data-k="3"></div>
+    </div>
+    <p class="note" id="cropHint" style="margin:12px 0"></p>
+    <div class="modal-actions">
+      <button id="cropAuto" style="background:#475569">Nhận diện lại</button>
+      <button id="cropCancel" style="background:#64748b">Hủy</button>
+      <button id="cropApply">Áp dụng</button>
+    </div>
+  </div>
+</div>
 
 <footer>Dùng thư viện mã nguồn mở pdf.js và pdf-lib. Không thu thập dữ liệu tệp của bạn.</footer>
 
@@ -669,35 +701,131 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('JPEG lỗi')), 'image/jpeg', 0.85));
   }
 
-  // Đọc ảnh chụp, tự cắt đúng trang nếu bật, trả về { blob, cropped }.
-  async function toJpegBlob(f, autoCrop) {
+  // Đọc ảnh chụp thành canvas (tối đa 1600px) để lưu và chỉnh góc.
+  async function fileToSource(f) {
     const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
-    const full = document.createElement('canvas');
-    full.width = bmp.width;
-    full.height = bmp.height;
-    full.getContext('2d').drawImage(bmp, 0, 0);
-    if (bmp.close) bmp.close();
-
-    let out = full, cropped = false;
-    if (autoCrop) {
-      try {
-        const cv = await loadOpenCV();
-        const k = Math.min(1, 1000 / Math.max(full.width, full.height));
-        const small = document.createElement('canvas');
-        small.width = Math.round(full.width * k);
-        small.height = Math.round(full.height * k);
-        small.getContext('2d').drawImage(full, 0, 0, small.width, small.height);
-        const quad = detectPage(cv, small);
-        if (quad) {
-          out = warpToPage(cv, full, quad.map(v => v / k));
-          cropped = true;
-        }
-      } catch (err) {
-        console.warn('Không nhận diện được khung giấy:', err);   // giữ nguyên ảnh gốc
-      }
-    }
-    return { blob: await encodeJpeg(out), cropped };
+    return drawToCanvas(bmp, 1600);
   }
+
+  async function blobToCanvas(blob) {
+    const bmp = await createImageBitmap(blob);
+    return drawToCanvas(bmp, Infinity);
+  }
+
+  function drawToCanvas(bmp, maxSide) {
+    const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k);
+    c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    if (bmp.close) bmp.close();
+    return c;
+  }
+
+  // Tự nhận diện khung giấy, trả về góc theo toạ độ của canvas hoặc null.
+  async function autoDetect(canvas) {
+    try {
+      const cv = await loadOpenCV();
+      const k = Math.min(1, 1000 / Math.max(canvas.width, canvas.height));
+      const small = drawToCanvas(canvas, 1000);
+      const q = detectPage(cv, small);
+      return q ? q.map(v => v / k) : null;
+    } catch (err) {
+      console.warn('Không nhận diện được khung giấy:', err);
+      return null;
+    }
+  }
+
+  // Tạo ảnh trang từ canvas nguồn và góc (nếu có).
+  async function renderPage(canvas, quad) {
+    if (!quad) return { blob: await encodeJpeg(canvas), cropped: false };
+    const cv = await loadOpenCV();
+    return { blob: await encodeJpeg(warpToPage(cv, canvas, quad)), cropped: true };
+  }
+
+  // ---------- Hộp chỉnh 4 góc trang ----------
+  let cropIdx = -1, corners = [], cropUrl = null;
+  const clamp01 = v => Math.min(1, Math.max(0, v));
+
+  function drawCrop() {
+    corners.forEach((c, i) => {
+      const h = document.querySelector(`.handle[data-k="${i}"]`);
+      h.style.left = (c.x * 100) + '%';
+      h.style.top = (c.y * 100) + '%';
+    });
+    $('cropPoly').setAttribute('points', corners.map(c => `${c.x},${c.y}`).join(' '));
+  }
+
+  function setCorners(quad, w, h) {
+    corners = quad
+      ? [0, 1, 2, 3].map(i => ({ x: quad[2 * i] / w, y: quad[2 * i + 1] / h }))
+      : [{ x: .05, y: .05 }, { x: .95, y: .05 }, { x: .95, y: .95 }, { x: .05, y: .95 }];
+    drawCrop();
+  }
+
+  function openCrop(i) {
+    const p = scanPages[i];
+    cropIdx = i;
+    if (cropUrl) URL.revokeObjectURL(cropUrl);
+    cropUrl = URL.createObjectURL(p.srcBlob);
+    $('cropImg').src = cropUrl;
+    $('cropHint').textContent = 'Kéo 4 chấm đến 4 góc của tờ giấy.';
+    setCorners(p.quad, p.w, p.h);
+    $('cropModal').classList.remove('hidden');
+  }
+
+  function closeCrop() {
+    $('cropModal').classList.add('hidden');
+    if (cropUrl) { URL.revokeObjectURL(cropUrl); cropUrl = null; }
+    cropIdx = -1;
+  }
+
+  document.querySelectorAll('.handle').forEach(h => {
+    h.addEventListener('pointerdown', e => { h.setPointerCapture(e.pointerId); e.preventDefault(); });
+    h.addEventListener('pointermove', e => {
+      if (!h.hasPointerCapture(e.pointerId)) return;
+      const r = $('cropStage').getBoundingClientRect();
+      corners[+h.dataset.k] = {
+        x: clamp01((e.clientX - r.left) / r.width),
+        y: clamp01((e.clientY - r.top) / r.height)
+      };
+      drawCrop();
+    });
+  });
+
+  $('cropCancel').addEventListener('click', closeCrop);
+
+  $('cropAuto').addEventListener('click', async () => {
+    const p = scanPages[cropIdx];
+    if (!p) return;
+    $('cropHint').textContent = 'Đang nhận diện lại…';
+    const q = await autoDetect(await blobToCanvas(p.srcBlob));
+    if (q) {
+      setCorners(q, p.w, p.h);
+      $('cropHint').textContent = 'Đã nhận diện lại khung giấy. Bạn có thể kéo chỉnh thêm.';
+    } else {
+      $('cropHint').textContent = 'Không tìm thấy khung giấy, hãy kéo 4 góc bằng tay.';
+    }
+  });
+
+  $('cropApply').addEventListener('click', async () => {
+    const p = scanPages[cropIdx];
+    if (!p) return closeCrop();
+    $('cropApply').disabled = true;
+    try {
+      const quad = corners.flatMap(c => [c.x * p.w, c.y * p.h]);
+      const r = await renderPage(await blobToCanvas(p.srcBlob), quad);
+      URL.revokeObjectURL(p.url);
+      Object.assign(p, { quad, blob: r.blob, url: URL.createObjectURL(r.blob), cropped: true });
+      closeCrop();
+      renderScan();
+    } catch (err) {
+      console.error(err);
+      $('cropHint').textContent = 'Không cắt được trang, vui lòng thử lại.';
+    } finally {
+      $('cropApply').disabled = false;
+    }
+  });
 
   function renderScan() {
     const box = $('scanList');
@@ -709,6 +837,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
         <div>Trang ${i + 1}${p.cropped ? ' · đã cắt' : ''}</div>
         <div class="tools">
           <button data-a="left" data-i="${i}" title="Chuyển lên trước">◀</button>
+          <button data-a="edit" data-i="${i}" title="Chỉnh 4 góc">✎</button>
           <button data-a="del" data-i="${i}" title="Xóa trang">✕</button>
           <button data-a="right" data-i="${i}" title="Chuyển ra sau">▶</button>
         </div>`;
@@ -725,8 +854,12 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     e.target.value = '';                       // cho phép chọn lại cùng ảnh
     for (const f of files) {
       try {
-        const r = await toJpegBlob(f, $('autoCrop').checked);
-        scanPages.push({ blob: r.blob, url: URL.createObjectURL(r.blob), cropped: r.cropped });
+        const src = await fileToSource(f);
+        const quad = $('autoCrop').checked ? await autoDetect(src) : null;
+        const srcBlob = await encodeJpeg(src);
+        const r = await renderPage(src, quad);
+        scanPages.push({ srcBlob, w: src.width, h: src.height, quad, blob: r.blob,
+          url: URL.createObjectURL(r.blob), cropped: r.cropped });
       } catch (err) {
         showErr('Không đọc được ảnh "' + f.name + '". Hãy thử chụp lại.');
       }
@@ -738,6 +871,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     const b = e.target.closest('button');
     if (!b) return;
     const i = +b.dataset.i;
+    if (b.dataset.a === 'edit') { openCrop(i); return; }
     if (b.dataset.a === 'del') {
       URL.revokeObjectURL(scanPages[i].url);
       scanPages.splice(i, 1);
