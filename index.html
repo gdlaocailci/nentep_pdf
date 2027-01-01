@@ -724,8 +724,29 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     if (!downloadBlob) return;
     e.preventDefault();
     const pdf = new File([downloadBlob], downloadName, { type: 'application/pdf' });
-    // 1. Điện thoại hiện đại: mở bảng chia sẻ của hệ thống (Lưu vào Tệp, Drive, Zalo...)
-    if (navigator.canShare && navigator.canShare({ files: [pdf] })) {
+    const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    const isTouch = /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent) ||
+                    (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+
+    // 1. Máy tính (Chrome/Edge): hộp thoại "Lưu thành" để chọn thư mục
+    if (!isTouch && window.showSaveFilePicker) {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: downloadName,
+          types: [{ description: 'Tệp PDF', accept: { 'application/pdf': ['.pdf'] } }]
+        });
+        const ws = await handle.createWritable();
+        await ws.write(downloadBlob);
+        await ws.close();
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;   // người dùng hủy hộp thoại
+        // lỗi khác: rơi xuống tải trực tiếp bên dưới
+      }
+    }
+
+    // 2. Điện thoại Android/iPhone: mở bảng chia sẻ của hệ thống (Lưu vào Tệp, Drive, Zalo...)
+    if (isTouch && navigator.canShare && navigator.canShare({ files: [pdf] })) {
       try {
         await navigator.share({ files: [pdf], title: downloadName });
         return;
@@ -733,8 +754,8 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
         if (err && err.name === 'AbortError') return;   // người dùng tự hủy
       }
     }
-    // 2. Máy tính và Android: tải trực tiếp
-    const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+
+    // 3. Tải trực tiếp vào thư mục tải xuống mặc định (máy tính và Android)
     if (!isIOS) {
       const a = document.createElement('a');
       a.href = downloadUrl;
@@ -744,7 +765,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
       a.remove();
       return;
     }
-    // 3. iPhone không hỗ trợ chia sẻ tệp: mở PDF ở tab mới, dùng nút chia sẻ của Safari để lưu
+    // 4. iPhone không hỗ trợ chia sẻ tệp: mở PDF ở tab mới, dùng nút chia sẻ của Safari để lưu
     const w = window.open(downloadUrl, '_blank');
     if (!w) showErr('Trình duyệt chặn cửa sổ mới. Hãy cho phép cửa sổ bật lên rồi thử lại.');
   });
