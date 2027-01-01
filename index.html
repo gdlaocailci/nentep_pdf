@@ -425,13 +425,17 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     newPage() { this.page = this.doc.addPage([PAGE_W, PAGE_H]); this.y = PAGE_H - MARGIN; }
     need(h) { if (this.y - h < MARGIN) this.newPage(); }
 
+    font(bold, italic) {
+      return bold ? (italic ? this.f.boldItalic : this.f.bold) : (italic ? this.f.italic : this.f.regular);
+    }
+
     // Chia runs thành các dòng không vượt quá maxW
     wrap(runs, size, maxW) {
       const tokens = [];
       for (const r of runs) {
         if (r.br) { tokens.push({ br: true }); continue; }
         for (const part of r.text.split(/(\s+)/)) {
-          if (part !== '') tokens.push({ text: part, bold: r.bold });
+          if (part !== '') tokens.push({ text: part, bold: r.bold, italic: r.italic });
         }
       }
       const lines = [];
@@ -443,7 +447,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
           line = []; w = 0;
           continue;
         }
-        const font = t.bold ? this.f.bold : this.f.regular;
+        const font = this.font(t.bold, t.italic);
         const tw = font.widthOfTextAtSize(t.text, size);
         if (isSpace(t.text)) {
           if (line.length) { line.push({ ...t, w: tw }); w += tw; }
@@ -464,11 +468,13 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
     drawLine(line, x, baseY, size) {
       let cx = x, i = 0;
       while (i < line.length) {
-        const bold = line[i].bold;
+        const bold = !!line[i].bold, italic = !!line[i].italic;
         let text = '', w = 0, j = i;
-        while (j < line.length && line[j].bold === bold) { text += line[j].text; w += line[j].w; j++; }
+        while (j < line.length && !!line[j].bold === bold && !!line[j].italic === italic) {
+          text += line[j].text; w += line[j].w; j++;
+        }
         if (text.trim()) {
-          try { this.page.drawText(text, { x: cx, y: baseY, size, font: bold ? this.f.bold : this.f.regular }); }
+          try { this.page.drawText(text, { x: cx, y: baseY, size, font: this.font(bold, italic) }); }
           catch (e) { /* ký tự font không hỗ trợ */ }
         }
         cx += w;
@@ -478,7 +484,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
 
     paragraph(runs, { size = 11, bold = false, indent = 0, before = 0, after = 6, prefix = null } = {}) {
       const lh = size * 1.35;
-      let rr = runs.map(r => r.br ? r : { text: r.text, bold: bold || r.bold });
+      let rr = runs.map(r => r.br ? r : { text: r.text, bold: bold || r.bold, italic: r.italic });
       if (prefix) rr = [{ text: prefix + ' ', bold: false }, ...rr];
       const lines = this.wrap(rr, size, this.width - indent);
       this.y -= before;
@@ -503,7 +509,7 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
 
       rows.forEach((row, ri) => {
         const cells = Array.from({ length: ncol }, (_, c) => {
-          const runs = (row[c] || []).map(r => r.br ? r : { text: r.text, bold: (header && ri === 0) || r.bold });
+          const runs = (row[c] || []).map(r => r.br ? r : { text: r.text, bold: (header && ri === 0) || r.bold, italic: r.italic });
           return this.wrap(runs, size, widths[c] - 2 * pad);
         });
         const n = Math.max(1, ...cells.map(c => c.length));
@@ -529,18 +535,21 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   function htmlToBlocks(html) {
     const dom = new DOMParser().parseFromString(html, 'text/html');
     const BLOCK = /^(P|DIV|LI|H[1-6])$/;
-    const runsOf = (node, bold = false) => {
+    const runsOf = (node, bold = false, italic = false) => {
       const out = [];
       node.childNodes.forEach(n => {
-        if (n.nodeType === 3) out.push({ text: n.textContent, bold });
+        if (n.nodeType === 3) out.push({ text: n.textContent, bold, italic });
         else if (n.nodeType === 1) {
-          if (n.tagName === 'BR') out.push({ br: true });
-          else if (n.tagName === 'IMG') out.push({ text: '[hình]', bold });
-          else if (BLOCK.test(n.tagName)) {
+          const t = n.tagName;
+          const b = bold || t === 'STRONG' || t === 'B';
+          const it = italic || t === 'EM' || t === 'I';
+          if (t === 'BR') out.push({ br: true });
+          else if (t === 'IMG') out.push({ text: '[hình]', bold, italic });
+          else if (BLOCK.test(t)) {
             out.push({ br: true });                   // mỗi đoạn nằm trên dòng riêng
-            out.push(...runsOf(n, bold || n.tagName === 'STRONG' || n.tagName === 'B'));
+            out.push(...runsOf(n, b, it));
             out.push({ br: true });
-          } else out.push(...runsOf(n, bold || n.tagName === 'STRONG' || n.tagName === 'B'));
+          } else out.push(...runsOf(n, b, it));
         }
       });
       return out;
@@ -578,9 +587,13 @@ footer{text-align:center;color:var(--muted);font-size:.85rem;padding:8px 16px 32
   async function buildTextPdf(blocks) {
     const doc = await PDFLib.PDFDocument.create();
     doc.registerFontkit(fontkit);
+    // Font Tinos: cùng độ rộng với Times New Roman, có đủ dấu tiếng Việt
+    const embed = async path => doc.embedFont(await fetchBytes(path), { subset: true });
     const fonts = {
-      regular: await doc.embedFont(await fetchBytes('fonts/DejaVuSans.ttf'), { subset: true }),
-      bold: await doc.embedFont(await fetchBytes('fonts/DejaVuSans-Bold.ttf'), { subset: true })
+      regular: await embed('fonts/Tinos-Regular.ttf'),
+      bold: await embed('fonts/Tinos-Bold.ttf'),
+      italic: await embed('fonts/Tinos-Italic.ttf'),
+      boldItalic: await embed('fonts/Tinos-BoldItalic.ttf')
     };
     const w = new TextWriter(doc, fonts);
     for (const b of blocks) {

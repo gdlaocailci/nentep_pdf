@@ -20,7 +20,7 @@
 | Nén PDF, mức Cân bằng / Mạnh / Tùy chỉnh | pdf.js, pdf-lib (CDN) | Vẽ từng trang thành JPEG; bật "Giữ lớp chữ" để giữ chữ ẩn |
 | Đọc Word (.docx) | mammoth.js (`lib/`) | Hình ảnh trong Word được thay bằng `[hình]` |
 | Đọc Excel (.xlsx, .xls) | SheetJS (`lib/`) | Mỗi sheet thành một bảng |
-| Dựng PDF từ Word / Excel | pdf-lib + font DejaVu (`fonts/`) | Chữ thật, chọn và tìm kiếm được |
+| Dựng PDF từ Word / Excel | pdf-lib + font Tinos, tương thích Times New Roman (`fonts/`) | Chữ thật, chọn và tìm kiếm được |
 | Nhận diện khung giấy | Thuật toán viết bằng JavaScript (Otsu, liên thông, nắn phối cảnh) | Không cần tải thêm thư viện |
 
 ## Thư viện và giấy phép
@@ -30,7 +30,8 @@
 - [fontkit](https://github.com/foliojs/fontkit), MIT (`lib/fontkit.umd.min.js`)
 - [mammoth.js](https://github.com/mwilliamson/mammoth.js), BSD (`lib/mammoth.browser.min.js`)
 - [SheetJS xlsx](https://sheetjs.com/), Apache 2.0 (`lib/xlsx.full.min.js`)
-- Font [DejaVu Sans](https://dejavu-fonts.github.io/) (`fonts/`), giấy phép xem `fonts/LICENSE-DejaVu.txt`
+- Font [Tinos](https://fonts.google.com/specimen/Tinos) (`fonts/`), SIL Open Font License, xem `fonts/LICENSE-Tinos.txt`
+- Font [DejaVu Sans](https://dejavu-fonts.github.io/) (`fonts/DejaVuSans.ttf`), dùng cho lớp chữ ẩn khi nén, giấy phép xem `fonts/LICENSE-DejaVu.txt`
 
 Chi tiết giấy phép các file trong `lib/` xem `lib/LICENSES.txt`.
 
